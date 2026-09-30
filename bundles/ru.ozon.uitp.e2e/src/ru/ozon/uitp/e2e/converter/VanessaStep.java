@@ -52,6 +52,15 @@ public class VanessaStep {
 	private BlockType blockType = BlockType.NONE;
 
 	/**
+	 * Отступ строки шага в .feature (ведущие пробелы, табуляция = 4 пробела).
+	 * Vanessa-семантика условных блоков без «КонецЕсли»: тело «Если…Тогда» закрывается
+	 * первым шагом/маркером с отступом не глубже отступа самого «Если» (dedent).
+	 * 0 = отступ не определён (шаг построен программно) — тогда конвертер применяет
+	 * прежнюю логику без учёта отступов.
+	 */
+	private int indent;
+
+	/**
 	 * Docstring-блок шага («"""bsl … """»): текст встроенного кода, прикреплённого
 	 * к шагу (например «я выполняю код встроенного языка на сервере без контекста»).
 	 * Строки docstring не протекают в поток шагов/таблиц/блочных маркеров.
@@ -83,6 +92,14 @@ public class VanessaStep {
 
 	public int getLineNumber() {
 		return lineNumber;
+	}
+
+	public int getIndent() {
+		return indent;
+	}
+
+	public void setIndent(int indent) {
+		this.indent = indent;
 	}
 
 	public List<String> getParameters() {

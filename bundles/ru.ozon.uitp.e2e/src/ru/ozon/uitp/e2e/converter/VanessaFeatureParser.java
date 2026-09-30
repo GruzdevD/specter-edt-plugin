@@ -127,6 +127,7 @@ public class VanessaFeatureParser {
 
 						VanessaStep.StepType type = mapStepType(keyword);
 						VanessaStep step = new VanessaStep(type, stepText, lineNum);
+						step.setIndent(indentOf(line));
 						extractParameters(stepText, step);
 
 						currentScenario.addStep(step);
@@ -143,6 +144,7 @@ public class VanessaFeatureParser {
 						VanessaStep.BlockType block = detectBlock(trimmed);
 						if (block != VanessaStep.BlockType.NONE) {
 							VanessaStep blockStep = makeBlockStep(block, trimmed, lineNum);
+							blockStep.setIndent(indentOf(line));
 							currentScenario.addStep(blockStep);
 						}
 					}
@@ -151,6 +153,25 @@ public class VanessaFeatureParser {
 		}
 
 		return scenarios;
+	}
+
+	/**
+	 * Отступ строки .feature: ведущие пробелы, табуляция считается за 4 пробела.
+	 * Нужен конвертеру для Vanessa-семантики закрытия условных блоков по dedent.
+	 */
+	private static int indentOf(String line) {
+		int n = 0;
+		for (int i = 0; i < line.length(); i++) {
+			char c = line.charAt(i);
+			if (c == ' ') {
+				n++;
+			} else if (c == '\t') {
+				n += 4;
+			} else {
+				break;
+			}
+		}
+		return n;
 	}
 
 	private VanessaStep.StepType mapStepType(String keyword) {

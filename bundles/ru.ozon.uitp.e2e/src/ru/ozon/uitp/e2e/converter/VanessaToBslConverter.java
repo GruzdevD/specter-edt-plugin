@@ -709,25 +709,56 @@ public class VanessaToBslConverter {
 	}
 
 	/** Собирает ветви If/Иначе/КонецЕсли по ванессовской семантике: блок «Если…Тогда»
-	 * НЕ требует явного «КонецЕсли» — он закрывается следующим маркером-условием
-	 * («Если…Тогда», «Пока…Тогда»), «Иначе», «КонецЕсли» либо концом списка. Так в
-	 * фичах УФД ветви «Клиент»/«Дебитор» идут двумя соседними «Если…» без закрытия. */
+	 * НЕ требует явного «КонецЕсли» — он закрывается первым шагом или маркером с
+	 * отступом не глубже отступа самого «Если» (dedent), а также «Иначе»/«ИначеЕсли»/
+	 * «КонецЕсли» того же уровня либо концом списка. Так в фичах УФД ветви
+	 * «Клиент»/«Дебитор» идут двумя соседними «Если…» без закрытия, а шаги сценария,
+	 * следующие за цепочкой «Если» на том же отступе, принадлежат сценарию, а не телу
+	 * последнего «Если».
+	 *
+	 * [rev2batch13] Раньше тело «Если» без «КонецЕсли» поглощало ВСЕ шаги до конца
+	 * сценария: при цепочке соседних «Если "Открытый"/"Закрытый" Тогда» весь хвост
+	 * макроса (включая «ФормаЗаписать» и запоминание $$НомерЗаявки$$) оказывался в теле
+	 * последнего «Если» и выпадал при ложном условии (парити-разрыв «Открытый» vs
+	 * «Закрытый» в батче 10). Теперь ветвь закрывается по dedent (Vanessa-семантика);
+	 * при недостоверных отступах (0 у «Если» или шага) применяется прежняя логика. */
 	private IfBlock collectIfBlock(List<VanessaStep> steps, int ifIndex) {
 		IfBlock blk = new IfBlock();
 		List<VanessaStep> cur = blk.ifBody;
+		int ifIndent = steps.get(ifIndex).getIndent();
+		// [rev2batch13] Равенство-закрытие (шаг с отступом == отступу «Если») разрешено
+		// только «Если»-блокам, являющимся частью цепочки соседних условий (перед данным
+		// «Если» уже был маркер If/ИначеЕсли/Иначе того же отступа). Иначе обычный шаг
+		// на том же отступе мог бы закрыть ВЛОЖЕННЫЙ «Если» (напр. 007: «Если открылось
+		// окно "1С:Предприятие" Тогда … ФормаПровестиИЗакрыть» на отступе тела родителя),
+		// вытащив шаги из-под рантайм-условия (регресс эталона).
+		boolean siblingChain = hasPrecedingSiblingIf(steps, ifIndex);
 		int i = ifIndex + 1;
 		for (; i < steps.size(); i++) {
 			VanessaStep t = steps.get(i);
 			VanessaStep.BlockType bt = t.getBlockType();
+			// Шаг/маркер на отступе не глубже «Если» закрывает текущую ветвь
+			// (dedent). Вложенные (более глубокие) маркеры остаются в теле
+			// и обрабатываются рекурсивно в renderSteps.
+			boolean sameLevel = closesBranch(ifIndent, t);
 			if (bt == VanessaStep.BlockType.IF || bt == VanessaStep.BlockType.WHILE) {
-				// Следующий маркер-условие закрывает текущий блок (без КонецЕсли).
-				break;
+				if (sameLevel) {
+					// Соседний маркер-условие закрывает текущий блок (без КонецЕсли).
+					break;
+				}
+				cur.add(t);
+				continue;
 			}
 			if (bt == VanessaStep.BlockType.ELSE_IF) {
+				if (!sameLevel) {
+					// Вложенная цепочка (глубже «Если») — часть тела.
+					cur.add(t);
+					continue;
+				}
 				// C1: «ИначеЕсли X Тогда» того же уровня закрывает предыдущую ветвь
 				// и открывает новую. Условие — полный текст строки маркера; табличные
 				// строки шага-условия (критерии для рантайм-проверок) сохраняются
-				// вместе с ветвью. Вложенные по индентации цепочки остаются в теле.
+				// вместе с ветвью.
 				ElseIfBranch br = new ElseIfBranch(t.getNormalizedText());
 				br.tableRows.addAll(t.getTableRows());
 				blk.elseIfBranches.add(br);
@@ -735,11 +766,25 @@ public class VanessaToBslConverter {
 				continue;
 			}
 			if (bt == VanessaStep.BlockType.ELSE) {
+				if (!sameLevel) {
+					cur.add(t);
+					continue;
+				}
 				cur = blk.elseBody;
 				continue;
 			}
 			if (bt == VanessaStep.BlockType.END_IF) {
+				if (!sameLevel) {
+					cur.add(t);
+					continue;
+				}
 				i++;
+				break;
+			}
+			// Обычный шаг: закрывает ветвь по dedent (t < ifIndent) всегда;
+			// по равенству (t == ifIndent) — только для «Если» из цепочки соседних
+			// «Если» (Vanessa-семантика «шаги после цепочки Если — вне блока»).
+			if (sameLevel && (t.getIndent() < ifIndent || siblingChain)) {
 				break;
 			}
 			cur.add(t);
@@ -748,6 +793,36 @@ public class VanessaToBslConverter {
 		// внешний рендер); при «КонецЕсли» — на следующий шаг после него.
 		blk.afterEnd = i;
 		return blk;
+	}
+
+	/** Есть ли перед «Если»-маркером {@code steps[ifIndex]} предшествующий маркер
+	 * If/ИначеЕсли/Иначе/КонецЕсли на ТОМ ЖЕ отступе (цепочка соседних «Если»)?
+	 * Только для таких блоков разрешено равенство-закрытие обычным шагом. */
+	private static boolean hasPrecedingSiblingIf(List<VanessaStep> steps, int ifIndex) {
+		int ifIndent = steps.get(ifIndex).getIndent();
+		if (ifIndent <= 0) {
+			return false;
+		}
+		for (int j = ifIndex - 1; j >= 0; j--) {
+			VanessaStep prev = steps.get(j);
+			VanessaStep.BlockType pbt = prev.getBlockType();
+			if (pbt == VanessaStep.BlockType.IF || pbt == VanessaStep.BlockType.ELSE_IF
+					|| pbt == VanessaStep.BlockType.ELSE || pbt == VanessaStep.BlockType.END_IF) {
+				return prev.getIndent() == ifIndent;
+			}
+		}
+		return false;
+	}
+
+	/** Закрывает ли шаг {@code t} ветвь блока «Если» с отступом {@code ifIndent}?
+	 * Отступы считаются достоверными, если оба больше нуля; иначе — false
+	 * (шаги, построенные программно без отступов, обрабатываются по прежней логике). */
+	private static boolean closesBranch(int ifIndent, VanessaStep t) {
+		if (ifIndent <= 0) {
+			return false;
+		}
+		int tIndent = t.getIndent();
+		return tIndent > 0 && tIndent <= ifIndent;
 	}
 
 	/**
@@ -1342,6 +1417,7 @@ public class VanessaToBslConverter {
 			copy.setCodeBlock(substituteParams(s.getCodeBlock(), args));
 		}
 		copy.setBlockType(s.getBlockType());
+		copy.setIndent(s.getIndent());
 		return copy;
 	}
 
