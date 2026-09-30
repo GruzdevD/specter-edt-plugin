@@ -28,13 +28,16 @@ public class VanessaStep {
 
 	/**
 	 * Вид блочного маркера в сценарии (для раскрытия макросов на уровне конвертера).
-	 * Обычные шаги имеют NONE. Маркеры Если/Иначе/КонецЕсли/Пока не являются
+	 * Обычные шаги имеют NONE. Маркеры Если/ИначеЕсли/Иначе/КонецЕсли/Пока не являются
 	 * действиями — это структурная разметка, которую сохраняет парсер, чтобы
-	 * конвертер мог разрешить условную ветвь константой (значение параметра макроса).
+	 * конвертер мог разрешить условную ветвь константой (значение параметра макроса)
+	 * или отрендерить честный рантайм-оператор Если.
 	 */
 	public enum BlockType {
 		NONE,
 		IF,
+		/** Ветка цепочки «ИначеЕсли … Тогда» (C1): проверяется ДО «Иначе» парсером. */
+		ELSE_IF,
 		ELSE,
 		END_IF,
 		WHILE
@@ -47,6 +50,13 @@ public class VanessaStep {
 	private List<String> tableRows = new ArrayList<>();
 	private int lineNumber;
 	private BlockType blockType = BlockType.NONE;
+
+	/**
+	 * Docstring-блок шага («"""bsl … """»): текст встроенного кода, прикреплённого
+	 * к шагу (например «я выполняю код встроенного языка на сервере без контекста»).
+	 * Строки docstring не протекают в поток шагов/таблиц/блочных маркеров.
+	 */
+	private String codeBlock;
 
 	public VanessaStep(StepType type, String rawText, int lineNumber) {
 		this.type = type;
@@ -97,5 +107,18 @@ public class VanessaStep {
 
 	public void setBlockType(BlockType blockType) {
 		this.blockType = blockType;
+	}
+
+	public String getCodeBlock() {
+		return codeBlock;
+	}
+
+	public void setCodeBlock(String codeBlock) {
+		this.codeBlock = codeBlock;
+	}
+
+	/** Есть ли у шага прикреплённый docstring-код («"""bsl … """»). */
+	public boolean hasCodeBlock() {
+		return codeBlock != null && !codeBlock.isEmpty();
 	}
 }

@@ -66,10 +66,51 @@ public class VanessaToBslConverter {
 			Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
 	/**
+	 * Условие «(не) открылось окно 'X'» в блочном «Если … Тогда» (батч 2):
+	 * рантайм-паттерн — честный вычисляемый оператор Если через
+	 * СП_ОжиданияКлиент.ДождатьсяОткрытияОкна (канал A) либо
+	 * СП_ДействияКлиент.ЧерезКаналТестирования("ОжидатьОбъект") (канал B).
+	 */
+	private static final Pattern WINDOW_OPEN_CONDITION_PATTERN = Pattern.compile(
+			"(?ui)\\b(не\\s+)?открылось\\s+окно\\b");
+
+	/**
+	 * Условие «в таблице "X" есть строка» (батч 3): рантайм-паттерн —
+	 * СП_ДействияКлиент.ЕстьСтрока(Форма, таблица, критерии); критерии берутся из
+	 * таблицы шага-условия (пары «колонка»/«значение», несколько строк — по И).
+	 */
+	private static final Pattern ROW_EXISTS_CONDITION = Pattern.compile(
+			"(?ui)в\\s+таблице\\s+[\"']([^\"']+)[\"']\\s+есть\\s+строка");
+
+	/** Условие «в таблице "X" количество строк "оператор" N» — рантайм-проверка КоличествоСтрок. */
+	private static final Pattern TABLE_COUNT_CONDITION = Pattern.compile(
+			"(?ui)количество\\s+строк");
+
+	/**
+	 * Условие «элемент 'X' / элемент формы с именем 'X' (не) виден/доступен/присутствует»
+	 * — рантайм-проверка ЭлементНаФорме.
+	 */
+	private static final Pattern ELEMENT_CONDITION_PATTERN = Pattern.compile(
+			"(?ui)элемент(?:а)?\\s+(?:формы\\s+)?(?:с\\s+именем\\s+)?[\"']([^\"']+)[\"']\\s+(не\\s+)?(виден|видима|видимо|видим|доступен|доступна|доступно|присутствует|отсутствует)");
+
+	/**
+	 * Канал B (TestClient) активен для текущего сценария: в сценарии есть шаг
+	 * выбора файла («я выбираю файл …») — такие шаги и сопутствующие диалоги
+	 * обрабатываются только в подчинённом TestClient-сеансе.
+	 */
+	private boolean channelB = false;
+
+	/**
 	 * Генерирует BSL-код модуля (Module.bsl) на базе сценария Vanessa,
 	 * строго реализующий контракт клиентского тестового набора СП_Тестирование.
 	 */
 	public String generateBslModuleCode(VanessaScenario scenario) {
+		// Канал B определяется по сценарию целиком (не по шагу): сценарий с шагом
+		// выбора файла требует подчинённого TestClient-сеанса, и ВСЕ его шаги
+		// диалогового класса (открытие объекта, окна, кнопки, поля) рендерятся
+		// через СП_ДействияКлиент.ЧерезКаналТестирования. Табличные шаги остаются
+		// в канале A (смешанно-канальный код — задокументированное поведение).
+		this.channelB = scenarioUsesFileChannel(scenario);
 		StringBuilder sb = new StringBuilder();
 		String moduleName = scenario.getTargetModuleName();
 		String scenarioName = scenario.getScenarioName();
@@ -548,28 +589,48 @@ public class VanessaToBslConverter {
 			if (bt == VanessaStep.BlockType.IF) {
 				IfBlock blk = collectIfBlock(steps, i);
 				String ifText = s.getNormalizedText();
-				// Полевая проверка («поле 'Статус' равно 'Новый'») — РАНЬШЕ статического
-				// разрешения: resolveCondition по одинарным кавычкам неверно берет первые
-				// два токена («поле», «Статус») и возвращает ложную константу. Такие условия
-				// всегда динамические → честный оператор Если (вложенность даёт рекурсия).
-				if (ifText != null && FIELD_CONDITION_PATTERN.matcher(ifText).find()) {
-					String dyn = tryRenderDynamicIf(s, blk, args, depth, topLevel, counter);
+				// Рантайм-паттерны (открытие окна / строка таблицы / количество строк /
+				// элемент формы / поле) — РАНЬШЕ статического разрешения: resolveCondition
+				// по одинарным кавычкам неверно берет первые два токена («поле», «Статус»)
+				// и возвращает ложную константу. Рантайм-условия рендерятся честным
+				// оператором Если через renderDynamicIfChain (C1: вместе с цепочкой
+				// ИначеЕсли и ветвью Иначе).
+				if (ifText != null && isRuntimeCondition(ifText)) {
+					String dyn = renderDynamicIfChain(ifText, s.getTableRows(), blk, args, depth, topLevel, counter);
 					if (dyn != null) {
 						out.append(dyn);
 						i = blk.afterEnd;
 						continue;
 					}
 				}
+				// C1: статическая цепочка Если/ИначеЕсли/Иначе. Резолвимая-истина ветка
+				// исполняется, ложь — пропуск, неразрешимое ИначеЕсли — честный
+				// «// НЕ РАЗОБРАНО» без исполнения ветви; если все ветви ложны или
+				// неразрешимы — исполняется Иначе.
 				Boolean cond = resolveCondition(ifText, args);
+				if (cond != null) {
+					String nested = renderNestedIfChain(blk, cond, args, depth, topLevel, counter);
+					if (nested != null) {
+						out.append(nested);
+						i = blk.afterEnd;
+						continue;
+					}
+				}
 				if (cond == null) {
+					// Условие не распознано ни одним паттерном: НЕ оставляем пустой
+					// комментарий-тест (лжепередача), а честно пропускаем тест —
+					// раннер (СП_ТестированиеКлиент.СтатусПоИсключению) классифицирует
+					// его как skipped по префиксу "SKIPPED:".
 					if (topLevel) {
-						out.append("\t// (условие не раскрыто константой): ").append(s.getNormalizedText()).append("\n");
+						out.append("\t// Условие не распознано конвертером: ").append(ifText == null ? "" : ifText).append("\n");
+						out.append(skippedExceptionLine(ifText));
 						i = blk.afterEnd;
 					} else {
 						return null;
 					}
 					continue;
 				}
+				// Статическое условие без цепочки (ветви пустые/нерендерибельные) — прежнее поведение.
 				List<VanessaStep> branch = cond ? blk.ifBody : blk.elseBody;
 				String rb = renderSteps(branch, args, depth + 1, topLevel, counter);
 				if (rb == null) {
@@ -589,7 +650,8 @@ public class VanessaToBslConverter {
 				return null;
 			}
 
-			if (bt == VanessaStep.BlockType.ELSE || bt == VanessaStep.BlockType.END_IF) {
+			if (bt == VanessaStep.BlockType.ELSE || bt == VanessaStep.BlockType.ELSE_IF
+					|| bt == VanessaStep.BlockType.END_IF) {
 				// Сиротские маркеры (несбалансированная разметка): пропускаем,
 				// чтобы не уронить рендер списка боковых шагов.
 				i++;
@@ -612,11 +674,24 @@ public class VanessaToBslConverter {
 		return out.toString();
 	}
 
-	/** Результат разбора условного блока: две ветви и индекс шага после КонецЕсли. */
+	/** Результат разбора условного блока: ветви Если/ИначеЕсли/Иначе и индекс шага после КонецЕсли. */
 	private static class IfBlock {
 		final List<VanessaStep> ifBody = new ArrayList<>();
 		final List<VanessaStep> elseBody = new ArrayList<>();
+		/** Цепочка «ИначеЕсли X Тогда» (C1) в порядке следования. */
+		final List<ElseIfBranch> elseIfBranches = new ArrayList<>();
 		int afterEnd;
+	}
+
+	/** Ветка «ИначеЕсли»: текст условия (полная строка маркера) + тело ветви + таблица критериев условия. */
+	private static class ElseIfBranch {
+		final String conditionText;
+		final List<String> tableRows = new ArrayList<>();
+		final List<VanessaStep> body = new ArrayList<>();
+
+		ElseIfBranch(String conditionText) {
+			this.conditionText = conditionText;
+		}
 	}
 
 	/** Собирает ветви If/Иначе/КонецЕсли по ванессовской семантике: блок «Если…Тогда»
@@ -633,6 +708,17 @@ public class VanessaToBslConverter {
 			if (bt == VanessaStep.BlockType.IF || bt == VanessaStep.BlockType.WHILE) {
 				// Следующий маркер-условие закрывает текущий блок (без КонецЕсли).
 				break;
+			}
+			if (bt == VanessaStep.BlockType.ELSE_IF) {
+				// C1: «ИначеЕсли X Тогда» того же уровня закрывает предыдущую ветвь
+				// и открывает новую. Условие — полный текст строки маркера; табличные
+				// строки шага-условия (критерии для рантайм-проверок) сохраняются
+				// вместе с ветвью. Вложенные по индентации цепочки остаются в теле.
+				ElseIfBranch br = new ElseIfBranch(t.getNormalizedText());
+				br.tableRows.addAll(t.getTableRows());
+				blk.elseIfBranches.add(br);
+				cur = br.body;
+				continue;
 			}
 			if (bt == VanessaStep.BlockType.ELSE) {
 				cur = blk.elseBody;
@@ -651,42 +737,52 @@ public class VanessaToBslConverter {
 	}
 
 	/**
-	 * Пытается построить честное рантайм-ветвление по условию, завязанному на поле формы
-	 * («поле 'Статус' равно 'Новый'»). В отличие от статического разрешения константой,
-	 * здесь генерируется реальный оператор {@code Если … Тогда … [Иначе …] КонецЕсли},
-	 * а значение поля считывается с формы через {@code СП_ДействияКлиент.ПолучитьЗначение}.
+	 * Универсальный рантайм-рендер цепочки «Если X Тогда … [ИначеЕсли Y Тогда …]… [Иначе …] КонецЕсли»
+	 * (C1). Главное условие и все ветви «ИначеЕсли» вычисляются честно в рантайме через
+	 * {@link #appendConditionCheck} (окно / строка таблицы / количество строк / элемент
+	 * формы / значение поля); нераспознанное условие НЕ первой ветви трактуется как Ложь
+	 * с комментарием — последующие ветви могут исполниться (честный компромисс, см. риски C1).
 	 *
-	 * @return BSL-фрагмент, либо null, если условие не является полевой проверкой (тогда
-	 *         вызывающий применяет прежнюю стратегию — комментарий/откат).
+	 * @return BSL-фрагмент, либо null, если первая ветвь нераскрываема (тогда вызывающий
+	 *         применяет прежнюю стратегию — комментарий/откат).
 	 */
-	private String tryRenderDynamicIf(VanessaStep s, IfBlock blk, Map<String, String> args,
+	private String renderDynamicIfChain(String ifText, List<String> ifTableRows, IfBlock blk, Map<String, String> args,
 			int depth, boolean topLevel, int[] counter) {
-		String condText = s.getNormalizedText();
-		if (condText == null) {
+		if (ifText == null) {
 			return null;
 		}
-		Matcher m = FIELD_CONDITION_PATTERN.matcher(condText);
-		if (!m.find()) {
-			return null;
-		}
-		String field = m.group(1).trim();
-		String opWord = m.group(2).trim();
-		// Значение: строка в двойных/одинарных кавычках либо число без кавычек.
-		String rawValue = m.group(3) != null ? m.group(3) : (m.group(4) != null ? m.group(4) : m.group(5));
-		String value = deref(rawValue == null ? "" : rawValue.trim(), args);
-
+		int[] condCounter = new int[]{0};
 		StringBuilder bsl = new StringBuilder();
-		bsl.append("\t// Условие (рантайм): ").append(condText).append("\n");
-		bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-		bsl.append("\tРезУсловия = СП_ДействияКлиент.ПолучитьЗначение(Форма, \"").append(escapeBslString(field)).append("\");\n");
-		bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
-		bsl.append("\tЕсли РезУсловия.Значение ").append(mapConditionOp(opWord, value)).append(" ").append(valueLiteral(value)).append(" Тогда\n");
+		String firstExpr = appendConditionCheck(bsl, ifText, ifTableRows == null ? new ArrayList<>() : ifTableRows, args, ++condCounter[0]);
+		if (firstExpr == null) {
+			return null;
+		}
+		bsl.append("\tЕсли ").append(firstExpr).append(" Тогда\n");
 
 		String ifBody = renderSteps(blk.ifBody, args, depth + 1, topLevel, counter);
 		if (ifBody == null) {
 			return null;
 		}
 		bsl.append(indentLines(ifBody, "\t"));
+
+		for (int k = 0; k < blk.elseIfBranches.size(); k++) {
+			ElseIfBranch br = blk.elseIfBranches.get(k);
+			StringBuilder pre = new StringBuilder();
+			String check = appendConditionCheck(pre, br.conditionText, br.tableRows, args, ++condCounter[0]);
+			if (check == null) {
+				// Нераспознанное условие ветви: трактуем как Ложь с честным комментарием,
+				// последующие ветви цепочки остаются достижимыми (см. риски C1).
+				bsl.append("\t// НЕ РАЗОБРАНО (трактуется как Ложь): ").append(br.conditionText).append("\n");
+				continue;
+			}
+			bsl.append(pre);
+			bsl.append("\tИначеЕсли ").append(check).append(" Тогда\n");
+			String brBody = renderSteps(br.body, args, depth + 1, topLevel, counter);
+			if (brBody == null) {
+				return null;
+			}
+			bsl.append(indentLines(brBody, "\t"));
+		}
 
 		if (!blk.elseBody.isEmpty()) {
 			String elseBody = renderSteps(blk.elseBody, args, depth + 1, topLevel, counter);
@@ -698,6 +794,327 @@ public class VanessaToBslConverter {
 		}
 		bsl.append("\tКонецЕсли;\n");
 		return bsl.toString();
+	}
+
+	/**
+	 * C1: статический рендер цепочки «Если/ИначеЕсли/Иначе» с условиями, разрешаемыми
+	 * константой (значения параметров макроса). Резолвимая-истина ветка исполняется,
+	 * ложь — пропуск; неразрешимое ИначеЕсли трактуется как Ложь с честным комментарием
+	 * «// НЕ РАЗОБРАНО» (хвост цепочки после него не исполняется); если ни одна ветвь
+	 * не исполнилась — исполняется Иначе.
+	 *
+	 * @return BSL-фрагмент, либо null, если главное условие неразрешимо константой
+	 *         (динамическое — тогда вызывающий пробует рантайм-рендер).
+	 */
+	private String renderNestedIfChain(IfBlock blk, Boolean mainCond, Map<String, String> args,
+			int depth, boolean topLevel, int[] counter) {
+		if (mainCond == null) {
+			return null;
+		}
+		// Выбор исполняемой ветви: главное Если, затем цепочка ИначеЕсли, затем Иначе.
+		List<VanessaStep> chosen = null;
+		if (mainCond) {
+			chosen = blk.ifBody;
+		} else {
+			for (ElseIfBranch br : blk.elseIfBranches) {
+				Boolean c = resolveCondition(br.conditionText, args);
+				if (c == null) {
+					// Неразрешимое ИначеЕсли: исполнение ветви невозможно — честный
+					// комментарий, хвост (включая Иначе) не исполняется.
+					return "\t// НЕ РАЗОБРАНО: ИначеЕсли (условие не раскрыто константой): "
+							+ br.conditionText + "\n";
+				}
+				if (c) {
+					chosen = br.body;
+					break;
+				}
+			}
+			if (chosen == null) {
+				chosen = blk.elseBody;
+			}
+		}
+		if (chosen == null || chosen.isEmpty()) {
+			return "";
+		}
+		return renderSteps(chosen, args, depth + 1, topLevel, counter);
+	}
+
+	/**
+	 * Является ли текст условия рантайм-паттерном (открытие окна / строка таблицы /
+	 * количество строк / элемент формы / значение поля). Такие условия не разрешаются
+	 * константой — для них генерируется честный рантайм-оператор Если.
+	 */
+	private static boolean isRuntimeCondition(String condText) {
+		if (condText == null) {
+			return false;
+		}
+		if (WINDOW_OPEN_CONDITION_PATTERN.matcher(condText).find()) {
+			return true;
+		}
+		if (ROW_EXISTS_CONDITION.matcher(condText).find()) {
+			return true;
+		}
+		if (ELEMENT_CONDITION_PATTERN.matcher(condText).find()) {
+			return true;
+		}
+		if (FIELD_CONDITION_PATTERN.matcher(condText).find()) {
+			return true;
+		}
+		// «количество строк» — рантайм-условие только при распознаваемом операторе и числе.
+		return TABLE_COUNT_CONDITION.matcher(condText).find() && extractExpectedTableCount(condText) != null;
+	}
+
+	/**
+	 * Дописывает в {@code bsl} прелюдию вычисления рантайм-условия и возвращает
+	 * BSL-выражение для оператора Если/ИначеЕсли. Поддерживаются те же рантайм-паттерны,
+	 * что и для одиночного «Если»: открытие окна (канал A — СП_ОжиданияКлиент.ДождатьсяОткрытияОкна
+	 * с ref-параметром Диагностика, обёрнуто в Попытку — сбой среды трактуется как
+	 * «окно не открылось»; канал B — ЧерезКаналТестирования("ОжидатьОбъект")),
+	 * строка таблицы (ЕстьСтрока с Соответствием критериев), количество строк
+	 * (КоличествоСтрок), элемент формы (ЭлементНаФорме) и значение поля (ПолучитьЗначение).
+	 *
+	 * @param tableRows таблица шага-условия (критерии «колонка»/«значение» для ЕстьСтрока)
+	 * @param condIndex номер условия в цепочке (для уникальных имён переменных РезУсловияN)
+	 * @return BSL-выражение, либо null, если условие не является поддержанным рантайм-паттерном
+	 */
+	private String appendConditionCheck(StringBuilder bsl, String condText, List<String> tableRows,
+			Map<String, String> args, int condIndex) {
+		if (condText == null) {
+			return null;
+		}
+		String v = String.valueOf(condIndex);
+
+		// --- Окно «(не) открылось окно 'X'» ---
+		Matcher mw = WINDOW_OPEN_CONDITION_PATTERN.matcher(condText);
+		if (mw.find()) {
+			List<String> quoted = extractQuoted(condText, '"');
+			if (quoted.isEmpty()) {
+				quoted = extractQuoted(condText, '\'');
+			}
+			String title = quoted.isEmpty() ? "" : quoted.get(0);
+			int seconds = extractSeconds(condText);
+			boolean negate = mw.group(1) != null;
+			bsl.append("\t// Условие (рантайм): ").append(condText).append("\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			if (channelB) {
+				bsl.append("\tРезУсловия").append(v).append(" = СП_ДействияКлиент.ЧерезКаналТестирования(\"ОжидатьОбъект\", \"")
+				   .append(escapeBslString(deref(title, args))).append("\", ").append(seconds).append(");\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				return (negate ? "НЕ " : "") + "РезУсловия" + v + ".ok";
+			}
+			bsl.append("\tДиагностикаОжидания = \"\";\n");
+			bsl.append("\tПопытка\n");
+			bsl.append("\t\tОткрытоУсловия").append(v).append(" = СП_ОжиданияКлиент.ДождатьсяОткрытияОкна(\"")
+			   .append(escapeBslString(deref(title, args))).append("\", ").append(seconds).append(", ДиагностикаОжидания);\n");
+			bsl.append("\tИсключение\n");
+			bsl.append("\t\t// Сбой среды трактуется как «окно не открылось» (Диагностика — ref-параметр)\n");
+			bsl.append("\t\tОткрытоУсловия").append(v).append(" = Ложь;\n");
+			bsl.append("\tКонецПопытки;\n");
+			return (negate ? "НЕ " : "") + "ОткрытоУсловия" + v;
+		}
+
+		// --- «в таблице "X" есть строка» (критерии — таблица шага-условия) ---
+		Matcher mr = ROW_EXISTS_CONDITION.matcher(condText);
+		if (mr.find()) {
+			String table = mr.group(1);
+			bsl.append("\t// Условие (рантайм): ").append(condText).append("\n");
+			bsl.append("\tКритерииУсловия").append(v).append(" = Новый Соответствие;\n");
+			int inserted = 0;
+			for (String[] pair : criteriaPairs(tableRows)) {
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\tКритерииУсловия").append(v).append(".Вставить(\"")
+				   .append(escapeBslString(deref(pair[0], args))).append("\", ")
+				   .append(bslValueRef(deref(pair[1], args))).append(");\n");
+				inserted++;
+			}
+			// Если критериев нет — достаточно существования хотя бы одной строки.
+			bsl.append("\tРезУсловия").append(v).append(" = СП_ДействияКлиент.ЕстьСтрока(Форма, \"")
+			   .append(escapeBslString(mr.group(1))).append("\", КритерииУсловия").append(v).append(");\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			return "РезУсловия" + v + ".Есть";
+		}
+
+		// --- «в таблице "X" количество строк <оператор> N» ---
+		Matcher mc = TABLE_COUNT_CONDITION.matcher(condText);
+		if (mc.find()) {
+			String expected = extractExpectedTableCount(condText);
+			List<String> quoted = extractQuoted(condText, '"');
+			if (quoted.isEmpty()) {
+				quoted = extractQuoted(condText, '\'');
+			}
+			String table = quoted.isEmpty() ? "Таблица" : quoted.get(0);
+			String opWord = extractComparisonWord(condText);
+			if (expected != null) {
+				bsl.append("\t// Условие (рантайм): ").append(condText).append("\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\tКоличествоСтрокУсловия").append(condIndex > 1 ? v : "").append(" = СП_ДействияКлиент.КоличествоСтрок(Форма, \"")
+				   .append(escapeBslString(table)).append("\");\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				return "КоличествоСтрокУсловия" + (condIndex > 1 ? v : "") + " " + mapComparisonToBsl(opWord) + " " + expected;
+			}
+			return null;
+		}
+
+		// --- «элемент 'X' (не) виден/присутствует» ---
+		Matcher me = ELEMENT_CONDITION_PATTERN.matcher(condText);
+		if (me.find()) {
+			String el = me.group(1).trim();
+			String stateWord = me.group(3).toLowerCase();
+			boolean negate = me.group(2) != null || "отсутствует".equalsIgnoreCase(me.group(3));
+			bsl.append("\t// Условие (рантайм): ").append(condText).append("\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			bsl.append("\tРезУсловия").append(v).append(" = СП_ДействияКлиент.ЭлементНаФорме(Форма, \"")
+			   .append(escapeBslString(deref(el, args))).append("\");\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			// «доступен/виден» — доступность (поле Видимость не читается; видимость
+			// аппроксимируется доступностью — задокументированный компромисс);
+			// «присутствует/отсутствует» — факт наличия элемента на форме.
+			boolean presence = stateWord.startsWith("присутствует") || stateWord.startsWith("отсутствует");
+			String expr = presence
+					? "РезУсловия" + v + ".Присутствует"
+					: "РезУсловия" + v + ".ok И РезУсловия" + v + ".Доступен";
+			return (negate ? "НЕ (" + expr + ")" : expr);
+		}
+
+		// --- «поле 'X' <оператор> 'Y'» ---
+		Matcher mf = FIELD_CONDITION_PATTERN.matcher(condText);
+		if (mf.find()) {
+			String field = mf.group(1).trim();
+			String opWord = mf.group(2).trim();
+			String rawValue = mf.group(3) != null ? mf.group(3) : (mf.group(4) != null ? mf.group(4) : mf.group(5));
+			String value = deref(rawValue == null ? "" : rawValue.trim(), args);
+			bsl.append("\t// Условие (рантайм): ").append(condText).append("\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			bsl.append("\tРезУсловия").append(v).append(" = СП_ДействияКлиент.ПолучитьЗначение(Форма, \"")
+			   .append(escapeBslString(field)).append("\");\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			return "РезУсловия" + v + ".Значение " + mapConditionOp(opWord, value) + " " + valueLiteral(value);
+		}
+
+		return null;
+	}
+
+	/**
+	 * Разбирает таблицу критериев условия «есть строка» в пары «колонка»/«значение».
+	 * Два формата: строки с двумя ячейками (колонка, значение) ИЛИ одноячеечные строки,
+	 * идущие парами (первая — имя колонки, вторая — значение), как в VA-фичах:
+	 * {@code | 'Полное имя' |} / {@code | '[ИмяПользователя]' |}.
+	 */
+	private static List<String[]> criteriaPairs(List<String> tableRows) {
+		List<String[]> pairs = new ArrayList<>();
+		String pending = null;
+		for (String row : tableRows) {
+			List<String> cells = splitTableRow(row);
+			if (cells.size() >= 2) {
+				pairs.add(new String[]{cells.get(0), cells.get(1)});
+				pending = null;
+			} else if (cells.size() == 1) {
+				if (pending == null) {
+					pending = cells.get(0);
+				} else {
+					pairs.add(new String[]{pending, cells.get(0)});
+					pending = null;
+				}
+			}
+		}
+		return pairs;
+	}
+
+	/** Возвращает слово сравнения («равно», «больше», «>», …) из текста условия. */
+	private static String extractComparisonWord(String condText) {
+		if (condText == null) {
+			return "";
+		}
+		Matcher m = Pattern.compile(
+				"(не равно|не равен|больше или равно|меньше или равно|равно|равняется|больше|меньше|>=|<=|<>|==|=|>|<)",
+				Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(condText);
+		return m.find() ? m.group(1) : "";
+	}
+
+	/** Разбирает строку таблицы «| A | B |» в список значений ячеек (без внешних кавычек). */
+	private static List<String> splitTableRow(String row) {
+		List<String> out = new ArrayList<>();
+		if (row == null) {
+			return out;
+		}
+		String t = row.trim();
+		if (t.startsWith("|")) {
+			t = t.substring(1);
+		}
+		if (t.endsWith("|")) {
+			t = t.substring(0, t.length() - 1);
+		}
+		for (String cell : t.split("\\|")) {
+			out.add(stripQuotes(cell.trim()));
+		}
+		return out;
+	}
+
+	/** Снимает внешние одинарные/двойные кавычки значения ячейки таблицы. */
+	private static String stripQuotes(String s) {
+		if (s == null) {
+			return "";
+		}
+		String t = s.trim();
+		if (t.length() >= 2 && ((t.startsWith("'") && t.endsWith("'")) || (t.startsWith("\"") && t.endsWith("\"")))) {
+			return t.substring(1, t.length() - 1);
+		}
+		return t;
+	}
+
+	/**
+	 * Схлопывает пробелы в строке таблицы шага: «| "A"   | "B" |» → «|"A"|"B"»
+	 * (без завершающей черты). Значения ячеек (включая кавычки) сохраняются как есть.
+	 */
+	private static String compactTableRow(String row) {
+		if (row == null) {
+			return "";
+		}
+		String t = row.trim();
+		if (t.startsWith("|")) {
+			t = t.substring(1);
+		}
+		if (t.endsWith("|")) {
+			t = t.substring(0, t.length() - 1);
+		}
+		StringBuilder out = new StringBuilder("|");
+		String[] cells = t.split("\\|");
+		for (int i = 0; i < cells.length; i++) {
+			out.append(cells[i].trim());
+			if (i < cells.length - 1) {
+				out.append('|');
+			}
+		}
+		return out.toString();
+	}
+
+	/**
+	 * Строки честного пропуска: {@code ВызватьИсключение("SKIPPED: условие не распознано
+	 * конвертером: …")} — раннер (СП_ТестированиеКлиент.СтатусПоИсключению) классифицирует
+	 * такой тест как skipped по префиксу "SKIPPED:" с видимой причиной.
+	 */
+	private String skippedExceptionLine(String condText) {
+		String msg = "SKIPPED: условие не распознано конвертером: " + (condText == null ? "" : condText);
+		return "\t//@skip-check bsl-legacy-check-string-literal\n"
+				+ "\tВызватьИсключение(\"" + escapeBslString(msg) + "\");\n";
+	}
+
+	/**
+	 * Канал B (TestClient) определяется по сценарию целиком: в сценарии есть шаг
+	 * выбора файла («я выбираю файл …» / «я указываю файл …») — такие шаги и
+	 * сопутствующие диалоги обрабатываются только в подчинённом TestClient-сеансе.
+	 */
+	private static boolean scenarioUsesFileChannel(VanessaScenario scenario) {
+		if (scenario == null) {
+			return false;
+		}
+		for (VanessaStep s : scenario.getSteps()) {
+			String t = s.getNormalizedText() == null ? "" : s.getNormalizedText().toLowerCase();
+			if (t.contains("выбираю файл") || t.contains("выбрать файл") || t.contains("указываю файл")) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Сопоставляет текстовый оператор условия оператору BSL (=, <>, >, <, >=, <=). */
@@ -907,6 +1324,9 @@ public class VanessaToBslConverter {
 		for (String r : s.getTableRows()) {
 			copy.addTableRow(substituteParams(r, args));
 		}
+		if (s.hasCodeBlock()) {
+			copy.setCodeBlock(substituteParams(s.getCodeBlock(), args));
+		}
 		copy.setBlockType(s.getBlockType());
 		return copy;
 	}
@@ -920,6 +1340,48 @@ public class VanessaToBslConverter {
 		String text = raw.toLowerCase();
 		List<String> params = step.getParameters();
 		StringBuilder bsl = new StringBuilder();
+
+		// --- Docstring-код шага («"""bsl … """») ---
+		// Код прикреплён к шагу парсером и выводится BSL-многострочным литералом
+		// (| - продолжение). Плейсхолдеры переменных памяти $$Имя$$/$Имя$ и
+		// плейсхолдеры сценария [Имя] подставляются на клиенте через СтрЗаменить +
+		// СП_ТестированиеКлиент.ПолучитьИзПамяти (для [Имя] дефолт = литерал,
+		// неразрешённый плейсхолдер даёт честный отказ в Выполнить). Код передаётся в
+		// СП_ДействияКлиент.ВыполнитьБизнесШаг как ПараметрыШага = Новый Структура("Код",
+		// ТекстКодаШага) — ключ «Код» первый в приоритете ИзвлечьТекстКодаШага движка.
+		// Docstring прикрепляется к ОБЫЧНОМУ шагу только если его текст говорит про
+		// исполнение кода («выполняю код встроенного языка …»); у прочих шагов docstring —
+		// это текстовое описание сценария, и код отбрасывается (шаг переводится примитивом).
+		if (step.hasCodeBlock() && (text.contains("выполняю код встроенного языка") || text.contains("выполнить код встроенного языка"))) {
+			String stepTitle = raw == null || raw.isEmpty() ? "я выполняю код встроенного языка на сервере без контекста" : raw;
+			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			bsl.append("\tТекстКодаШага = \"").append(escapeBslString(step.getCodeBlock())).append("\";\n");
+			for (String ph : collectCodePlaceholders(step.getCodeBlock())) {
+				if (ph.startsWith("$$")) {
+					String name = ph.substring(2, ph.length() - 2);
+					bsl.append("\tТекстКодаШага = СтрЗаменить(ТекстКодаШага, \"$$").append(escapeBslString(name))
+					   .append("$$\", СП_ТестированиеКлиент.ПолучитьИзПамяти(\"").append(escapeBslString(name)).append("\"));\n");
+				} else if (ph.startsWith("$") && ph.endsWith("$") && ph.length() > 2) {
+					String name = ph.substring(1, ph.length() - 1);
+					bsl.append("\tТекстКодаШага = СтрЗаменить(ТекстКодаШага, \"$").append(escapeBslString(name))
+					   .append("$\", СП_ТестированиеКлиент.ПолучитьИзПамяти(\"").append(escapeBslString(name)).append("\"));\n");
+				} else {
+					// [Имя]: плейсхолдер сценария; дефолт = сам литерал (неразрешённый
+					// плейсхолдер даёт честный отказ в ВыполнитьБизнесШаг).
+					bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+					bsl.append("\tТекстКодаШага = СтрЗаменить(ТекстКодаШага, \"").append(escapeBslString(ph))
+					   .append("\", СП_ТестированиеКлиент.ПолучитьИзПамяти(\"").append(escapeBslString(ph.substring(1, ph.length() - 1)))
+					   .append("\", \"").append(escapeBslString(ph)).append("\"));\n");
+				}
+			}
+			bsl.append("\t//@skip-check structure-consructor-too-many-keys\n");
+			bsl.append("\tПараметрыШага = Новый Структура(\"Код\", ТекстКодаШага);\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			bsl.append("\tРезДействия = СП_ДействияКлиент.ВыполнитьБизнесШаг(\"").append(escapeBslString(stepTitle)).append("\", ПараметрыШага);\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+			return bsl.toString();
+		}
 
 		// --- Пауза / ожидание с фиксированным таймаутом ---
 		//  => СП_ОжиданияКлиент.Пауза(N). Должна идти РАНЬШЕ проверки "жду/ожидаю",
@@ -974,6 +1436,26 @@ public class VanessaToBslConverter {
 		}
 
 		// --- Фильтр динамического списка: установить / очистить ---
+		// «Я устанавливаю фильтр на список» / «… на форме списка» с таблицей критериев
+		// («| 'Контрагент.ИНН' | 'Равно' | '[ИНН]' |»): одна строка таблицы = один
+		// УстановитьФильтрСписка (колонка = равенство значению; оператор игнорируется —
+		// отбор компоновки на равенство).
+		if ((text.contains("фильтр на список") || text.contains("фильтр на форме списка")) && !step.getTableRows().isEmpty()) {
+			String listName = !params.isEmpty() ? params.get(0) : "Список";
+			for (String row : step.getTableRows()) {
+				List<String> cells = splitTableRow(row);
+				if (cells.size() < 3) {
+					continue;
+				}
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\tРезДействия = СП_ДействияКлиент.УстановитьФильтрСписка(Форма, \"").append(escapeBslString(listName))
+				   .append("\", \"").append(escapeBslString(cells.get(0))).append("\", ")
+				   .append(bslValueRef(cells.get(2))).append(");\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);\n");
+			}
+			return bsl.toString();
+		}
 		if (text.contains("устанавливаю фильтр списка") || text.contains("установить фильтр списка")
 				|| text.contains("установить фильтр по полю") || text.contains("устанавливаю фильтр по полю")) {
 			String listName = params.size() > 0 ? params.get(0) : "Список";
@@ -986,7 +1468,7 @@ public class VanessaToBslConverter {
 			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
 			return bsl.toString();
 		}
-		if (text.contains("очищаю фильтр списка") || text.contains("очистить фильтр списка") || text.contains("снимаю фильтр списка")) {
+		if (text.contains("очищаю фильтр") || text.contains("очистить фильтр") || text.contains("снимаю фильтр")) {
 			String listName = params.size() > 0 ? params.get(0) : "Список";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
 			bsl.append("\tРезДействия = СП_ДействияКлиент.ОчиститьФильтрСписка(Форма, \"").append(escapeBslString(listName)).append("\");\n");
@@ -1157,7 +1639,13 @@ public class VanessaToBslConverter {
 				|| text.contains("click button")) {
 			String btnName = !params.isEmpty() ? params.get(0) : "ОсновныеДействия";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\tРезДействия = СП_ДействияКлиент.НажатьКнопку(Форма, \"").append(escapeBslString(btnName)).append("\");\n");
+			if (channelB) {
+				// Канал B (TestClient): нажатие кнопки — только в подчинённом сеансе.
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"НажатьКнопку\", Форма, \"")
+				   .append(escapeBslString(btnName)).append("\");\n");
+			} else {
+				bsl.append("\tРезДействия = СП_ДействияКлиент.НажатьКнопку(Форма, \"").append(escapeBslString(btnName)).append("\");\n");
+			}
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
 			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
 			return bsl.toString();
@@ -1168,8 +1656,13 @@ public class VanessaToBslConverter {
 			String fieldName = params.size() > 0 ? params.get(0) : "ПолеВыбора";
 			String fieldValue = params.size() > 1 ? params.get(1) : "";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\tРезДействия = СП_ДействияКлиент.УстановитьЗначение(Форма, \"").append(escapeBslString(fieldName))
-			   .append("\", ").append(bslValueRef(fieldValue)).append(");\n");
+			if (channelB) {
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"УстановитьЗначениеПоля\", Форма, \"")
+				   .append(escapeBslString(fieldName)).append("\", ").append(bslValueRef(fieldValue)).append(");\n");
+			} else {
+				bsl.append("\tРезДействия = СП_ДействияКлиент.УстановитьЗначение(Форма, \"").append(escapeBslString(fieldName))
+				   .append("\", ").append(bslValueRef(fieldValue)).append(");\n");
+			}
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
 			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
 			return bsl.toString();
@@ -1180,8 +1673,13 @@ public class VanessaToBslConverter {
 			String fieldName = params.size() > 0 ? params.get(0) : "Переключатель";
 			String fieldValue = params.size() > 1 ? params.get(1) : "Истина";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\tРезДействия = СП_ДействияКлиент.УстановитьЗначение(Форма, \"").append(escapeBslString(fieldName))
-			   .append("\", ").append(bslValueRef(fieldValue)).append(");\n");
+			if (channelB) {
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"УстановитьЗначениеПоля\", Форма, \"")
+				   .append(escapeBslString(fieldName)).append("\", ").append(bslValueRef(fieldValue)).append(");\n");
+			} else {
+				bsl.append("\tРезДействия = СП_ДействияКлиент.УстановитьЗначение(Форма, \"").append(escapeBslString(fieldName))
+				   .append("\", ").append(bslValueRef(fieldValue)).append(");\n");
+			}
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
 			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
 			return bsl.toString();
@@ -1192,8 +1690,15 @@ public class VanessaToBslConverter {
 			String filePath = params.size() > 0 ? params.get(0) : "";
 			String fieldName = params.size() > 1 ? params.get(1) : "Файл";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\tРезДействия = СП_ДействияКлиент.ВыбратьФайл(Форма, \"").append(escapeBslString(fieldName))
-			   .append("\", \"").append(escapeBslString(filePath)).append("\");\n");
+			if (channelB) {
+				// Канал B: системный диалог выбора файла отвечает только подчинённый
+				// TestClient-сеанс (именно эти шаги включают канал B для сценария).
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"УстановитьОтветДиалогаФайла\", \"")
+				   .append(escapeBslString(filePath)).append("\");\n");
+			} else {
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ВыбратьФайл(Форма, \"").append(escapeBslString(fieldName))
+				   .append("\", \"").append(escapeBslString(filePath)).append("\");\n");
+			}
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
 			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
 			return bsl.toString();
@@ -1204,8 +1709,13 @@ public class VanessaToBslConverter {
 			String fieldName = params.size() > 0 ? params.get(0) : "ПолеВвода";
 			String fieldValue = params.size() > 1 ? params.get(1) : "";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\tРезДействия = СП_ДействияКлиент.УстановитьЗначение(Форма, \"").append(escapeBslString(fieldName))
-			   .append("\", ").append(bslValueRef(fieldValue)).append(");\n");
+			if (channelB) {
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"УстановитьЗначениеПоля\", Форма, \"")
+				   .append(escapeBslString(fieldName)).append("\", ").append(bslValueRef(fieldValue)).append(");\n");
+			} else {
+				bsl.append("\tРезДействия = СП_ДействияКлиент.УстановитьЗначение(Форма, \"").append(escapeBslString(fieldName))
+				   .append("\", ").append(bslValueRef(fieldValue)).append(");\n");
+			}
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
 			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
 			return bsl.toString();
@@ -1244,6 +1754,15 @@ public class VanessaToBslConverter {
 			String varName = !params.isEmpty() ? params.get(0) : "Переменная";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
 			bsl.append("\tСП_ТестированиеКлиент.ОчиститьПеременную(\"").append(escapeBslString(varName)).append("\");");
+			return bsl.toString();
+		}
+
+		// --- Остановка сценария шагом («я останавливаю выполнение сценария "Skipped"») ---
+		// Честный пропуск: раннер классифицирует тест как skipped по префиксу "SKIPPED:".
+		if (text.contains("останавливаю выполнение сценария") || text.contains("остановить выполнение сценария")) {
+			String reason = !params.isEmpty() ? params.get(0) : "";
+			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			bsl.append("\tВызватьИсключение(\"SKIPPED: сценарий остановлен шагом, причина: ").append(escapeBslString(reason)).append("\");");
 			return bsl.toString();
 		}
 
@@ -1294,15 +1813,27 @@ public class VanessaToBslConverter {
 		}
 
 		// --- Открытие окна / ожидание открытия ---
-		//  "открылось окно" — то же ожидание, что и "открытия окна" (везде)
+		//  "открылось окно" — то же ожидание, что и "открытия окна" (везде).
+		//  ДиагностикаОжидания — ref-параметр движка: в сообщение утверждения
+		//  добавляется честная диагностика (какие окна были открыты на момент таймаута).
 		if (text.contains("открытия окна") || text.contains("открывается окно") || text.contains("открылось окно")) {
 			String windowTitle = !params.isEmpty() ? params.get(0) : "Форма";
 			int seconds = extractSeconds(raw);
+			if (channelB) {
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"ОжидатьОбъект\", \"")
+				   .append(escapeBslString(windowTitle)).append("\", ").append(seconds).append(");\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+				return bsl.toString();
+			}
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\tОткрыто = СП_ОжиданияКлиент.ДождатьсяОткрытияОкна(\"").append(escapeBslString(windowTitle)).append("\", ").append(seconds).append(");\n");
+			bsl.append("\tДиагностикаОжидания = \"\";\n");
+			bsl.append("\tОткрыто = СП_ОжиданияКлиент.ДождатьсяОткрытияОкна(\"").append(escapeBslString(windowTitle)).append("\", ").append(seconds).append(", ДиагностикаОжидания);\n");
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
-			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(Открыто, \"Окно '" + escapeBslString(windowTitle) + "' должно открыться\");");
+			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(Открыто, \"Окно '" + escapeBslString(windowTitle) + "' должно открыться. \"\n");
+			bsl.append("\t\t+ ДиагностикаОжидания);");
 			return bsl.toString();
 		}
 
@@ -1311,7 +1842,18 @@ public class VanessaToBslConverter {
 				|| text.contains("навигационную ссылку")) {
 			String ref = !params.isEmpty() ? params.get(0) : "Обработка.СП_КонсольТестов.Форма";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\tФорма = СП_ТестированиеКлиент.ОткрытьФормуУниверсально(\"").append(escapeBslString(ref)).append("\");");
+			if (channelB) {
+				// Канал B (TestClient): объект/ссылка открывается в подчинённом сеансе,
+				// форма возвращается в РезДействия.value.
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"ОткрытьОбъект\", \"")
+				   .append(escapeBslString(ref)).append("\", 20);\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tФорма = РезДействия.value;");
+			} else {
+				bsl.append("\tФорма = СП_ТестированиеКлиент.ОткрытьФормуУниверсально(\"").append(escapeBslString(ref)).append("\");");
+			}
 			return bsl.toString();
 		}
 
@@ -1346,13 +1888,25 @@ public class VanessaToBslConverter {
 			String fieldName = params.size() > 0 ? params.get(0) : "Результат";
 			String expectedValue = params.size() > 1 ? params.get(1) : "";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\tРезПоля = СП_ДействияКлиент.ПолучитьЗначение(Форма, \"").append(escapeBslString(fieldName)).append("\");\n");
-			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
-			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезПоля.ok, РезПоля.message);\n");
-			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
-			bsl.append("\tСП_УтвержденияКлиент.УтверждениеРавенство(").append(bslValueRef(expectedValue))
-			   .append(", РезПоля.Значение, \"Поле '").append(escapeBslString(fieldName)).append("' содержит ожидаемые данные\");");
+			if (channelB) {
+				// Канал B: чтение значения поля — из подчинённого сеанса (ключ value).
+				bsl.append("\tРезПоля = СП_ДействияКлиент.ЧерезКаналТестирования(\"ПрочитатьПоле\", Форма, \"")
+				   .append(escapeBslString(fieldName)).append("\");\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезПоля.ok, РезПоля.message);\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеРавенство(").append(bslValueRef(expectedValue))
+				   .append(", РезПоля.value, \"Поле '").append(escapeBslString(fieldName)).append("' содержит ожидаемые данные\");");
+			} else {
+				bsl.append("\tРезПоля = СП_ДействияКлиент.ПолучитьЗначение(Форма, \"").append(escapeBslString(fieldName)).append("\");\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезПоля.ok, РезПоля.message);\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеРавенство(").append(bslValueRef(expectedValue))
+				   .append(", РезПоля.Значение, \"Поле '").append(escapeBslString(fieldName)).append("' содержит ожидаемые данные\");");
+			}
 			return bsl.toString();
 		}
 
@@ -1384,7 +1938,13 @@ public class VanessaToBslConverter {
 		if (text.contains("закрываю окно") || text.contains("закрыть окно") || text.contains("закрываю текущее окно")) {
 			String title = !params.isEmpty() ? params.get(0) : "Форма";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\tРезДействия = СП_ДействияКлиент.ЗакрытьОкноПоЗаголовку(\"").append(escapeBslString(title)).append("\");\n");
+			if (channelB) {
+				// Канал B: закрытие окна — в подчинённом сеансе.
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"ЗакрытьОкно\", \"")
+				   .append(escapeBslString(title)).append("\");\n");
+			} else {
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ЗакрытьОкноПоЗаголовку(\"").append(escapeBslString(title)).append("\");\n");
+			}
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
 			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
 			return bsl.toString();
@@ -1403,11 +1963,28 @@ public class VanessaToBslConverter {
 		// --- Шаги, ранее честно отмеченные TODO, теперь реализованы примитивами движка ---
 		if (text.contains("командном интерфейсе") || text.contains("командный интерфейс")
 				|| text.contains("команду интерфейса") || text.contains("команды интерфейса")) {
-			String cmd = !params.isEmpty() ? params.get(0) : "ОсновныеДействия";
+			// «В командном интерфейсе я выбираю "<раздел>" "<команда>"»: порядок параметров —
+			// раздел, затем имя команды; открывшееся окно возвращается в РезДействия.value.
+			String cmd = params.size() > 1 ? params.get(1) : (!params.isEmpty() ? params.get(0) : "ОсновныеДействия");
+			String section = params.size() > 1 ? params.get(0) : "";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-			bsl.append("\tРезДействия = СП_ДействияКлиент.ВыбратьКомандуИнтерфейса(Форма, \"").append(escapeBslString(cmd)).append("\");\n");
-			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
-			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+			if (channelB) {
+				// Канал B: выбор команды командного интерфейса — в подчинённом сеансе
+				// (порядок: команда, раздел, таймаут); форма открывшегося окна — в value.
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"КомандныйИнтерфейс\", \"")
+				   .append(escapeBslString(cmd)).append("\", \"").append(escapeBslString(section)).append("\", 20);\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tФорма = РезДействия.value;");
+			} else {
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ОткрытьПоКомандеИнтерфейса(\"").append(escapeBslString(cmd))
+				   .append("\", \"").append(escapeBslString(section)).append("\");\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tФорма = РезДействия.value;");
+			}
 			return bsl.toString();
 		}
 		if (text.contains("контекстного меню")) {
@@ -1462,6 +2039,17 @@ public class VanessaToBslConverter {
 			}
 			bsl.append("\t//@skip-check structure-consructor-too-many-keys\n");
 			bsl.append("\tПараметрыШага = Новый Структура(\"").append(keys).append("\", ").append(values).append(");\n");
+			// Таблица шага (например группы доступа для «я создаю пользователя …») передаётся
+			// целиком строками «| Колонка | Значение |» (схлопнутые пробелы) — разбор
+			// на сервере в ВыполнитьБизнесШаг.
+			if (!step.getTableRows().isEmpty()) {
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\tТаблицаШага = Новый Массив;\n");
+				for (String row : step.getTableRows()) {
+					bsl.append("\tТаблицаШага.Добавить(\"").append(escapeBslString(compactTableRow(row))).append("\");\n");
+				}
+				bsl.append("\tПараметрыШага.Вставить(\"Таблица\", ТаблицаШага);\n");
+			}
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
 			bsl.append("\tРезДействия = СП_ДействияКлиент.ВыполнитьБизнесШаг(\"").append(escapeBslString(raw)).append("\", ПараметрыШага);\n");
 		} else {
@@ -1555,6 +2143,32 @@ public class VanessaToBslConverter {
 		res = res.replace("\r\n", "\n").replace('\r', '\n');
 		res = res.replace("\n", "\n|");
 		return res;
+	}
+
+	/** Паттерн плейсхолдеров docstring-кода: $$Имя$$, [Имя], $Имя$ (в порядке приоритета). */
+	private static final Pattern CODE_PLACEHOLDER_PATTERN = Pattern.compile(
+			"\\$\\$([^$]+)\\$\\$|\\[([A-Za-zА-Яа-яЁё0-9_]+)\\]|\\$([A-Za-zА-Яа-яЁё0-9_]+)\\$");
+
+	/**
+	 * Собирает плейсхолдеры из docstring-кода в порядке первого вхождения:
+	 * $$Имя$$ / [Имя] / $Имя$. Дубликаты схлопываются. Используется для генерации
+	 * клиентских подстановок СтрЗаменить + СП_ТестированиеКлиент.ПолучитьИзПамять.
+	 */
+	private static List<String> collectCodePlaceholders(String code) {
+		List<String> out = new ArrayList<>();
+		if (code == null || code.isEmpty()) {
+			return out;
+		}
+		Matcher m = CODE_PLACEHOLDER_PATTERN.matcher(code);
+		while (m.find()) {
+			String ph = m.group(1) != null ? "$$" + m.group(1) + "$$"
+					: m.group(2) != null ? "[" + m.group(2) + "]"
+					: "$" + m.group(3) + "$";
+			if (!out.contains(ph)) {
+				out.add(ph);
+			}
+		}
+		return out;
 	}
 
 	/**

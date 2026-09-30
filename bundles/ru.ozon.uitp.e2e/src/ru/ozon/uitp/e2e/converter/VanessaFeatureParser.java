@@ -22,6 +22,14 @@ public class VanessaFeatureParser {
 	private static final Pattern TAG_PATTERN = Pattern.compile("@([\\w\\-]+)");
 	private static final Pattern STEP_PATTERN = Pattern.compile("^\\s*(Дано|Когда|Тогда|И|Но|Given|When|Then|And|But)\\s+(.*)$", Pattern.CASE_INSENSITIVE);
 
+	// Состояние сборки docstring-блока («"""bsl … """»). Поля, а не локальные переменные:
+	// прикрепление накопленного кода к созданному шагу (attachPendingDocstring) вызывается
+	// из нескольких веток разбора.
+	private boolean docstring = false;
+	private String docstringLanguage = "bsl";
+	private List<String> docstringLines = new ArrayList<>();
+	private boolean docstringPending = false;
+
 	/**
 	 * Парсит .feature файл и возвращает список найденных сценариев.
 	 */
@@ -34,6 +42,10 @@ public class VanessaFeatureParser {
 		String featureName = file.getName().replaceFirst("[.][^.]+$", "");
 		List<String> currentTags = new ArrayList<>();
 		VanessaScenario currentScenario = null;
+		docstring = false;
+		docstringLanguage = "bsl";
+		docstringLines = new ArrayList<>();
+		docstringPending = false;
 
 		try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
 			String line;
@@ -79,6 +91,35 @@ public class VanessaFeatureParser {
 
 				// Поиск шагов (Дано, Когда, Тогда, И, Но)
 				if (currentScenario != null) {
+					// Docstring-блок шага: «"""bsl … """» (тег языка после открывающих
+					// кавычек). В Gherkin docstring идёт СРАЗУ ПОСЛЕ строки шага, поэтому
+					// при закрытии код прикрепляется к ПОСЛЕДНЕМУ созданному шагу. Строки
+					// кода больше не протекают в поток шагов/таблиц/блочных маркеров —
+					// раньше «Если НЕ ЗначениеЗаполнено(Заявка) Тогда» из кода превращалась
+					// в IF-блок и валила сценарий в SKIPPED.
+					if (trimmed.startsWith("\"\"\"")) {
+						if (docstring) {
+							// Закрывающие кавычки — конец docstring: прикрепляем код
+							// к последнему шагу сценария (владельцу docstring).
+							docstring = false;
+							docstringPending = true;
+							attachPendingDocstring(lastStep(currentScenario));
+						} else {
+							// Открывающие кавычки (возможно, с тегом языка: """bsl).
+							docstring = true;
+							docstringLanguage = trimmed.substring(3).trim();
+							if (docstringLanguage.isEmpty()) {
+								docstringLanguage = "bsl";
+							}
+							docstringLines.clear();
+						}
+						continue;
+					}
+					if (docstring) {
+						docstringLines.add(line);
+						continue;
+					}
+
 					Matcher stepMatcher = STEP_PATTERN.matcher(line);
 					if (stepMatcher.find()) {
 						String keyword = stepMatcher.group(1).toLowerCase();
@@ -96,12 +137,13 @@ public class VanessaFeatureParser {
 							lastStep.addTableRow(trimmed);
 						}
 					} else {
-						// Блочные маркеры условной логики (Если/Иначе/КонецЕсли/Пока).
+						// Блочные маркеры условной логики (Если/ИначеЕсли/Иначе/КонецЕсли/Пока).
 						// Сохраняем как структурную разметку, чтобы конвертер мог раскрыть
 						// макрос: разрешить условие константой по значению параметра вызова.
 						VanessaStep.BlockType block = detectBlock(trimmed);
 						if (block != VanessaStep.BlockType.NONE) {
-							currentScenario.addStep(makeBlockStep(block, trimmed, lineNum));
+							VanessaStep blockStep = makeBlockStep(block, trimmed, lineNum);
+							currentScenario.addStep(blockStep);
 						}
 					}
 				}
@@ -133,15 +175,22 @@ public class VanessaFeatureParser {
 	}
 
 	/**
-	 * Распознаёт блочный маркер в строке (Если ... Тогда / Иначе / КонецЕсли / Пока ... Тогда).
-	 * Возвращает NONE, если строка не является структурным маркером.
+	 * Распознаёт блочный маркер в строке (Если ... Тогда / ИначеЕсли ... Тогда / Иначе /
+	 * КонецЕсли / Пока ... Тогда). Возвращает NONE, если строка не является структурным маркером.
 	 */
 	private VanessaStep.BlockType detectBlock(String trimmed) {
 		String t = trimmed.toLowerCase();
 		if (t.startsWith("если ") || t.startsWith("если'") || t.startsWith("\"если")) {
 			return VanessaStep.BlockType.IF;
 		}
-		if (t.startsWith("иначе") || t.startsWith("иначе если")) {
+		// C1: «ИначеЕсли» проверяется ДО «Иначе» («иначеесли».startsWith("иначе") = true,
+		// иначе цепочка ИначеЕсли превращалась в безусловный ELSE). Поддержаны также
+		// англ. «elseif»/«else if». Условие ветки сохраняется в тексте шага.
+		if (t.startsWith("иначеесли") || t.startsWith("иначесли") || t.startsWith("иначе если")
+				|| t.startsWith("elseif") || t.startsWith("else if")) {
+			return VanessaStep.BlockType.ELSE_IF;
+		}
+		if (t.startsWith("иначе")) {
 			return VanessaStep.BlockType.ELSE;
 		}
 		if (t.startsWith("конец если") || trimmed.equalsIgnoreCase("КонецЕсли")) {
@@ -151,6 +200,34 @@ public class VanessaFeatureParser {
 			return VanessaStep.BlockType.WHILE;
 		}
 		return VanessaStep.BlockType.NONE;
+	}
+
+	/**
+	 * Прикрепляет накопленный docstring-блок к шагу-владельцу (последнему созданному
+	 * шагу сценария — в Gherkin docstring идёт сразу после строки шага). Если шага
+	 * ещё нет (docstring до первого шага) — код отбрасывается. Строки docstring не
+	 * проходят через поток шагов/таблиц/блочных маркеров.
+	 */
+	private void attachPendingDocstring(VanessaStep step) {
+		if (step != null && docstringPending) {
+			// Каждая строка docstring завершается переносом (в Gherkin docstring —
+			// построчный литерал), поэтому последняя строка тоже заканчивается '\n'.
+			StringBuilder code = new StringBuilder();
+			for (String docstringLine : docstringLines) {
+				code.append(docstringLine).append('\n');
+			}
+			step.setCodeBlock(code.toString());
+		}
+		docstringPending = false;
+		docstringLines.clear();
+	}
+
+	/** Последний созданный шаг сценария (владелец docstring) либо null. */
+	private static VanessaStep lastStep(VanessaScenario scenario) {
+		if (scenario == null || scenario.getSteps().isEmpty()) {
+			return null;
+		}
+		return scenario.getSteps().get(scenario.getSteps().size() - 1);
 	}
 
 	/**
