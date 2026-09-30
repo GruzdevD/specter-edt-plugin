@@ -167,7 +167,9 @@
   <attributes>
     <name>Итог</name>
     <id>2</id>
-    <valueType/>
+    <valueType>
+      <types>String</types>
+    </valueType>
     <view>
       <common>true</common>
     </view>
@@ -178,7 +180,9 @@
   <attributes>
     <name>ТекстОтчета</name>
     <id>3</id>
-    <valueType/>
+    <valueType>
+      <types>String</types>
+    </valueType>
     <view>
       <common>true</common>
     </view>

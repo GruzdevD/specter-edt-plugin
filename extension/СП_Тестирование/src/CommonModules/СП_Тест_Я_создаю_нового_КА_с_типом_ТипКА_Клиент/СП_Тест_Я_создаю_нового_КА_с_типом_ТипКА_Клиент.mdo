@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="1d937826-f69e-3b78-a815-fd04dd1a0fbb">
+  <name>СП_Тест_Я_создаю_нового_КА_с_типом_ТипКА_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Я создаю нового КА с типом ТипКА</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

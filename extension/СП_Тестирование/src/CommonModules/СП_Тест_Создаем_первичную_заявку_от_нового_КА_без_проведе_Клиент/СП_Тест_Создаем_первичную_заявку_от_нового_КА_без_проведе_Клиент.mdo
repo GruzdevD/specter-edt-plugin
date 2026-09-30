@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="d83e4dca-7bec-35a1-a505-a1c6d928d848">
+  <name>СП_Тест_Создаем_первичную_заявку_от_нового_КА_без_проведе_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Создаем первичную заявку от нового КА без проведе</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

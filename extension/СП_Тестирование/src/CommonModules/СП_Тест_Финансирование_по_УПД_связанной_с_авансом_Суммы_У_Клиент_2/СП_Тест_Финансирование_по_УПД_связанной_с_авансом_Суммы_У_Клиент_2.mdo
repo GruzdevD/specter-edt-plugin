@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="04bf4479-a0bb-35a6-a723-d3670663d6a5">
+  <name>СП_Тест_Финансирование_по_УПД_связанной_с_авансом_Суммы_У_Клиент_2</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Финансирование по УПД связанной с авансом Суммы У 2</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

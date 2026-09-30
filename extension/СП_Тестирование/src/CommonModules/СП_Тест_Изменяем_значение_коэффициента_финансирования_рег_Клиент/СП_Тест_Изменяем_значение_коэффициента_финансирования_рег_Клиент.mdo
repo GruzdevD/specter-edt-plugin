@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="6350c3e2-a36c-31d2-8368-3adb4fd562e1">
+  <name>СП_Тест_Изменяем_значение_коэффициента_финансирования_рег_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Изменяем значение коэффициента финансирования рег</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

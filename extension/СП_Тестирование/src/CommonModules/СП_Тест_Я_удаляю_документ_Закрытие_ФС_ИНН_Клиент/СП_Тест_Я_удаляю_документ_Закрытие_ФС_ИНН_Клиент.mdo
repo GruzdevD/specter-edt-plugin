@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="ab300634-f211-34a6-94f6-c3d9bfee4677">
+  <name>СП_Тест_Я_удаляю_документ_Закрытие_ФС_ИНН_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Я удаляю документ Закрытие ФС ИНН</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

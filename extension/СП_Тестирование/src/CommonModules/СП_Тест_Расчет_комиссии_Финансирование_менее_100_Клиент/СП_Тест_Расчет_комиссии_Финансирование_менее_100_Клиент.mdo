@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="e18380bf-ccdf-3112-a7c5-17a1b7e2f4a6">
+  <name>СП_Тест_Расчет_комиссии_Финансирование_менее_100_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Расчет комиссии Финансирование менее 100</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

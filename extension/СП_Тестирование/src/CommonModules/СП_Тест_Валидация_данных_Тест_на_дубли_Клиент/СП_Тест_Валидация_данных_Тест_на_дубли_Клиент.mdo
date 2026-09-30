@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="aa85ae69-fab7-3855-92f5-caa5064ba0e2">
+  <name>СП_Тест_Валидация_данных_Тест_на_дубли_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Валидация данных Тест на дубли</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

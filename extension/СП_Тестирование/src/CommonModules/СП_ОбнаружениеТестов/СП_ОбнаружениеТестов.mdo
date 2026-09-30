@@ -1,11 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="9ffda5b5-3f00-4d18-a0fc-ff0ab41436c3">
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="dde57e8f-9acc-4156-8a25-e3482cc8f97b">
   <name>СП_ОбнаружениеТестов</name>
-  <synonym>
-    <key>ru</key>
-    <value>СП: Обнаружение тестов по аннотациям (&Тест)</value>
-  </synonym>
-  <comment>Annotation Discovery: разбор //&Тест-аннотаций из исходника модуля (по образу YaxUnit).</comment>
   <server>true</server>
   <externalConnection>true</externalConnection>
   <clientOrdinaryApplication>true</clientOrdinaryApplication>

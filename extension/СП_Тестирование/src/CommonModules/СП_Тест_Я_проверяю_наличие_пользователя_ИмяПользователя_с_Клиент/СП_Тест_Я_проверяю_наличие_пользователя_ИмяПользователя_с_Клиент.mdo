@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="98f59d74-258a-3b5c-8f71-29c345c1345e">
+  <name>СП_Тест_Я_проверяю_наличие_пользователя_ИмяПользователя_с_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Я проверяю наличие пользователя ИмяПользователя с</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

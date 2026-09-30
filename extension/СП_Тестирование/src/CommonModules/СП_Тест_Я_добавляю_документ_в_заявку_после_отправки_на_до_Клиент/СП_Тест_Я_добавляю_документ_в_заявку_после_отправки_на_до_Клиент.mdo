@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="720032a0-9ef9-31f5-9a35-1720df78df1e">
+  <name>СП_Тест_Я_добавляю_документ_в_заявку_после_отправки_на_до_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Я добавляю документ в заявку после отправки на до</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

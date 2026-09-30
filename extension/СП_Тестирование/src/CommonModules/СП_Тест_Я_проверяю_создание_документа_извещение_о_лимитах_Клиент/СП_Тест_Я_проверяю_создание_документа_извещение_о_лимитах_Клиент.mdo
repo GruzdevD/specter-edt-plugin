@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="ab9dcb50-3e1d-3acf-beaf-f775f0120cd6">
+  <name>СП_Тест_Я_проверяю_создание_документа_извещение_о_лимитах_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Я проверяю создание документа извещение о лимитах</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

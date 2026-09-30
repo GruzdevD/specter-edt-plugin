@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="8e5eca5c-0c5b-3e84-9511-0c3b464de3ff">
+  <name>СП_Тест_Первичная_заявка_от_нового_КА_с_типом_факторинга_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Первичная заявка от нового КА с типом факторинга</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

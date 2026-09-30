@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="a1c3b7e2-5d94-4f8a-b2c1-3e6f9d8c7a41">
+  <name>СП_КаналТестированияКлиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>СП: Канал B — КлиентТестирования (ADR-009)</value>
+  </synonym>
+  <comment>Канал B двухканального движка: объектная модель ТестируемоеПриложение (ведущий /TESTMANAGER + подчиненный TestClient). Контракт примитивов как у СП_ДействияКлиент: {ok, message, value}.</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

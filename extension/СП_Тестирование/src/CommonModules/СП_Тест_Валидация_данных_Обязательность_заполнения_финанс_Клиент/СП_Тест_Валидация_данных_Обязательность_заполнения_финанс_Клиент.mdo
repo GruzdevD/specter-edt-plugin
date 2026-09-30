@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="c88c9d37-35d6-3352-adea-2795b1a2415a">
+  <name>СП_Тест_Валидация_данных_Обязательность_заполнения_финанс_Клиент</name>
+  <synonym>
+    <key>ru</key>
+    <value>Тест: Валидация данных Обязательность заполнения финанс</value>
+  </synonym>
+  <comment>Сконвертировано из Vanessa Automation в движок СП_Тестирование (клиентский контур)</comment>
+  <clientManagedApplication>true</clientManagedApplication>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

@@ -18,7 +18,7 @@
   <containedObjects classId="e68182ea-4237-4383-967f-90c1e3370bc7" objectId="7ae48a5e-a378-43fc-995a-25da64c1937e"/>
   <containedObjects classId="fb282519-d103-4dd3-bc12-cb271d631dfc" objectId="8d0a2979-f2c1-4ebf-8dd9-0b367b9692c1"/>
   <namePrefix>СП_</namePrefix>
-  <configurationExtensionCompatibilityMode>8.3.21</configurationExtensionCompatibilityMode>
+  <configurationExtensionCompatibilityMode>8.3.19</configurationExtensionCompatibilityMode>
   <configurationExtensionPurpose>AddOn</configurationExtensionPurpose>
   <scriptVariant>Russian</scriptVariant>
   <version>0.4.0</version>
@@ -48,11 +48,60 @@
   <commonModules>CommonModule.СП_ТестированиеКлиент</commonModules>
   <commonModules>CommonModule.СП_Утверждения</commonModules>
   <commonModules>CommonModule.СП_УтвержденияКлиент</commonModules>
-  <commonModules>CommonModule.СП_ОбнаружениеТестов</commonModules>
   <commonModules>CommonModule.СП_Ожидаем</commonModules>
   <commonModules>CommonModule.СП_ПроверкиДанныхСервер</commonModules>
   <commonModules>CommonModule.СП_ВызовСервера</commonModules>
   <commonModules>CommonModule.СП_ФабрикаДанных</commonModules>
+  <commonModules>CommonModule.СП_КаналТестированияКлиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Валидация_Обязательность_заполнения_всех_полей_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Валидация_данных_Внешний_ид_для_аванса_должен_быт_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Валидация_данных_Возможность_загрузить_файл_при_з_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Валидация_данных_Обязательность_заполнения_внешне_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Валидация_данных_Обязательность_заполнения_финанс_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Валидация_данных_Тест_на_дубли_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Закрытие_не_профинансированной_поставки_Аванс_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Закрытие_не_профинансированной_поставки_Транзит_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Закрытие_не_профинансированной_поставки_УПД_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Закрытие_поставки_с_повторной_загрузкой_файла_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Изменение_завершенной_заявки_на_условия_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Изменяем_значение_коэффициента_финансирования_рег_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Контроль_RV_C1662_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Контроль_RV_C1664_Формирование_закрытий_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Первичная_заявка_от_нового_КА_с_типом_факторинга_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Повторная_загрузка_файла_УПД_при_наличии_ранее_со_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Повторная_заявка_на_УФД_с_типом_факторинга_Закрыт_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Проверить_отсутствие_финансирования_по_транзитной_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Проверить_финансирование_по_УПД_в_связи_с_авансом_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Расчет_комиссии_Финансирование_менее_100_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Создаем_первичную_заявку_от_нового_КА_без_проведе_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Создание_реестра_с_превышенным_лимитом_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Тест_по_контролю_RV_C1080_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Финансирование_по_УПД_без_связи_с_авансом_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Финансирование_по_УПД_в_связи_с_авансом_при_100_к_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Финансирование_по_УПД_связанной_с_2_авансами_Пров_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Финансирование_по_УПД_связанной_с_авансом_Суммы_У_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Финансирование_по_УПД_связанной_с_авансом_Суммы_У_Клиент_2</commonModules>
+  <commonModules>CommonModule.СП_Тест_Финансирование_транзита_связанного_с_авансом_Пров_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_верифицирую_заявку_под_Андеррайтером_с_типом_фа_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_верифицирую_заявку_под_Верификатором_с_типом_фа_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_возвращаю_текущие_условия_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_восстанавливаю_заявку_на_рассмотрение_с_номером_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_добавляю_документ_в_заявку_после_отправки_на_до_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_перевожу_заявку_с_номером_НомерЗаявки_на_пользо_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_подключаю_пользователя_ТестовыйАдминистратор_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_подключаю_пользователя_ТестовыйВерификатор_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_проверяю_наличие_пользователя_ИмяПользователя_с_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_проверяю_создание_документа_извещение_о_лимитах_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_проверяю_создание_факторингового_соглашения_для_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_проверяю_статус_заявки_в_органайзере_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_создаю_договор_поставки_с_типом_факторинга_ТипФ_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_создаю_заявку_с_типом_факторинга_ТипФакторинг_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_создаю_заявку_с_типом_факторинга_ТипФакторинг_д_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_создаю_нового_КА_с_типом_ТипКА_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_удаляю_данные_ресстра_ИНН_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_Я_удаляю_документ_Закрытие_ФС_ИНН_Клиент</commonModules>
+  <commonModules>CommonModule.СП_Тест_описание_сценария_Клиент</commonModules>
+  <commonModules>CommonModule.СП_ОбнаружениеТестов</commonModules>
   <dataProcessors>DataProcessor.СП_КонсольТестов</dataProcessors>
   <dataProcessors>DataProcessor.СП_УправлениеФормами</dataProcessors>
 </mdclass:Configuration>
