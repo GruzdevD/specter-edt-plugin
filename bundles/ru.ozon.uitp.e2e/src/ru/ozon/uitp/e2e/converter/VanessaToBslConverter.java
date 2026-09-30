@@ -317,8 +317,22 @@ public class VanessaToBslConverter {
 			return b.toString();
 		}
 
-		// «выбираю текущую строку» / «перехожу к первой строке» / «на одну строку вверх»
-		if (text.contains("выбираю текущую строку") || text.contains("перехожу к первой строке") || text.contains("на одну строку вверх")) {
+		// «выбираю текущую строку» — Vanessa-семантика: ОТКРЫТИЕ объекта выбранной строки
+		// (двойной клик/Enter), а не просто активация. Рев2батч12: был дефект — генерировался
+		// АктивизироватьСтрокуТаблицы, из-за чего окно объекта не открывалось и следующий
+		// шаг «ДождатьсяОткрытияОкна» падал. Теперь — ВыбратьСтрокуТаблицы (канал A:
+		// примитив экспортный; табличные шаги в канале B остаются в A — задокументированное
+		// смешанно-канальное поведение, см. generateBslModuleCode).
+		if (text.contains("выбираю текущую строку")) {
+			b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			b.append("\tРезДействия = СП_ДействияКлиент.ВыбратьСтрокуТаблицы(Форма, \"").append(escapeBslString(table)).append("\");\n");
+			b.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			b.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+			return b.toString();
+		}
+
+		// «перехожу к первой строке» / «на одну строку вверх» — НАВИГАЦИЯ (активация), не открытие
+		if (text.contains("перехожу к первой строке") || text.contains("на одну строку вверх")) {
 			b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
 			b.append("\tРезДействия = СП_ДействияКлиент.АктивизироватьСтрокуТаблицы(Форма, \"").append(escapeBslString(table)).append("\", 0);\n");
 			b.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
