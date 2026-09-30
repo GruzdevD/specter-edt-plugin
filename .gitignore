@@ -1,0 +1,14 @@
+target/
+bin/
+build/
+.git/
+.classpath
+.project
+.settings/
+*.class
+node_modules/
+dist/
+.stage/
+
+# служебные бэкапы EDT (Configuration.mdo.bak-* и т.п.)
+*.bak-*
