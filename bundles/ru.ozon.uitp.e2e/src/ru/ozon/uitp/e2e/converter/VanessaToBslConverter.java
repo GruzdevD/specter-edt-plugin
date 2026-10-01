@@ -276,6 +276,42 @@ public class VanessaToBslConverter {
 			return b.toString();
 		}
 
+		// «открываю выпадающий список» в ячейке таблицы (батч E1) — ОткрытьСписокВыбораЯчейки
+		if (text.contains("открываю выпадающий список") || text.contains("открыть выпадающий список")) {
+			String field = params.size() >= 2 ? params.get(1) : (params.size() > 0 ? params.get(0) : "");
+			b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			b.append("\tРезДействия = СП_ДействияКлиент.ОткрытьСписокВыбораЯчейки(Форма, \"").append(escapeBslString(table))
+			   .append("\", 0, \"").append(escapeBslString(field)).append("\");\n");
+			b.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			b.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+			return b.toString();
+		}
+
+		// «закрываю выпадающий список» в ячейке таблицы (батч E1) — ЗакрытьСписокВыбора колонки
+		if (text.contains("закрываю выпадающий список") || text.contains("закрыть выпадающий список")) {
+			String field = params.size() >= 2 ? params.get(1) : (params.size() > 0 ? params.get(0) : "");
+			b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			b.append("\tРезДействия = СП_ДействияКлиент.ЗакрытьСписокВыбора(Форма, \"").append(escapeBslString(field)).append("\");\n");
+			b.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			b.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+			return b.toString();
+		}
+
+		// «из выпадающего списка (с именем) … выбираю точное значение / по строке» в ячейке
+		// (батч E1): примитив ВыбратьИзСпискаЯчейки (делегирует УстановитьЗначениеЯчейки).
+		if (text.contains("выпадающего списка") && params.size() >= 3) {
+			String field = params.get(1);
+			String value = params.get(2);
+			boolean exactCell = !text.contains("по строке");
+			b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			b.append("\tРезДействия = СП_ДействияКлиент.ВыбратьИзСпискаЯчейки(Форма, \"").append(escapeBslString(table))
+			   .append("\", 0, \"").append(escapeBslString(field)).append("\", ")
+			   .append(bslValueRef(value)).append(", ").append(exactCell ? "Истина" : "Ложь").append(");\n");
+			b.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			b.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+			return b.toString();
+		}
+
 		// «ввожу текст …» / «из выпадающего списка … выбираю точное значение …» — запись ячейки
 		if ((text.contains("ввожу текст") || text.contains("выпадающего списка")) && params.size() >= 3) {
 			String field = params.get(1);
@@ -1741,17 +1777,111 @@ public class VanessaToBslConverter {
 			return bsl.toString();
 		}
 
+		// --- БАТЧ E1: выпадающие списки — новые группы шагов (спец. E1-DROPDOWN-SPEC rev2) ---
+		// Порядок важен: специфичные формулировки (открыть/закрыть/сохранить/утверждения)
+		// РАНЬШЕ общего «выбираю из выпадающего списка».
+
+		// «закрываю выпадающий список» (+ с именем) — ЗакрытьСписокВыбора
+		if (text.contains("закрываю выпадающий список") || text.contains("закрыть выпадающий список")) {
+			String fieldName = params.size() > 0 ? params.get(0) : "";
+			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			bsl.append("\tРезДействия = СП_ДействияКлиент.ЗакрытьСписокВыбора(Форма, \"")
+			   .append(escapeBslString(fieldName)).append("\");\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+			return bsl.toString();
+		}
+
+		// «открываю выпадающий список» (+ с именем) — ОткрытьСписокВыбора
+		if (text.contains("открываю выпадающий список") || text.contains("открыть выпадающий список")) {
+			String fieldName = params.size() > 0 ? params.get(0) : "";
+			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			bsl.append("\tРезДействия = СП_ДействияКлиент.ОткрытьСписокВыбора(Форма, \"")
+			   .append(escapeBslString(fieldName)).append("\");\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+			return bsl.toString();
+		}
+
+		// «сохраняю выпадающий список (формы) как "Имя"» — СохранитьСписокВыбораФормы
+		if (text.contains("сохраняю выпадающий список") || text.contains("сохранить выпадающий список")
+				|| text.contains("сохраняю список выбора") || text.contains("сохранить список выбора")) {
+			boolean formList = text.contains("формы") && !text.contains("с именем");
+			String listName = formList ? "" : (params.size() > 0 ? params.get(0) : "");
+			String varName = formList
+					? (params.size() > 0 ? params.get(0) : "СписокВыбораФормы")
+					: (params.size() > 1 ? params.get(1) : "СписокВыбора");
+			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			bsl.append("\tРезДействия = СП_ДействияКлиент.СохранитьСписокВыбораФормы(Форма, \"")
+			   .append(escapeBslString(listName)).append("\", \"").append(escapeBslString(varName)).append("\");\n");
+			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+			return bsl.toString();
+		}
+
+		// Утверждения о составе списка выбора:
+		// «выпадающий список (формы) "X" стал равен "А", "Б"» / «… содержит значения "А", "Б"» /
+		// «… не содержит значения "А"» / «… не содержит дублирующихся значений»
+		if ((text.contains("выпадающий список") || text.contains("список выбора") || text.contains("списке выбора"))
+				&& !text.contains("из выпадающего списка") && !text.contains("из списка")) {
+			if (text.contains("не содержит дублирующихся") || text.contains("нет дублирующихся")) {
+				String fieldName = params.size() > 0 ? params.get(0) : "";
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\tЗначенияСписка = Новый Массив;\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ПроверитьСписокВыбора(Форма, \"")
+				   .append(escapeBslString(fieldName)).append("\", ЗначенияСписка, \"НетДублей\");\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+				return bsl.toString();
+			}
+			boolean isAssertion = text.contains("стал равен") || text.contains("становится равен")
+					|| text.contains("содержит") || text.contains("равен");
+			if (isAssertion && params.size() >= 1) {
+				String fieldName = params.get(0);
+				String mode = text.contains("стал равен") ? "Равно" : "Содержит";
+				if (text.contains("не содержит")) {
+					mode = "НеСодержит";
+				} else if (text.contains("по шаблону") && !text.contains("не содержит")) {
+					// «стал равен по шаблону»/«содержит» — вхождение значений
+					mode = "Содержит";
+				}
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\tЗначенияСписка = Новый Массив;\n");
+				for (int i = 1; i < params.size(); i++) {
+					bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+					bsl.append("\tЗначенияСписка.Добавить(").append(bslValueRef(params.get(i))).append(");\n");
+				}
+				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ПроверитьСписокВыбора(Форма, \"")
+				   .append(escapeBslString(fieldName)).append("\", ЗначенияСписка, \"").append(mode).append("\");\n");
+				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+				bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+				return bsl.toString();
+			}
+		}
+
 		// --- Выбор из выпадающего списка ---
 		if (text.contains("выпадающего списка") || text.contains("из списка") || text.contains("выбираю точное значение")) {
 			String fieldName = params.size() > 0 ? params.get(0) : "ПолеВыбора";
 			String fieldValue = params.size() > 1 ? params.get(1) : "";
+			// «я выбираю по строке "..."» — подстрочный выбор (E1: ВыбратьИзСписка Точно=Ложь);
+			// «выбираю точное значение» и дефолт — точное совпадение
+			boolean exactSelect = !text.contains("по строке");
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
 			if (channelB) {
+				// Канал B сохраняет прежний путь (ВвестиТекст по полю): в подчинённом
+				// сеансе диалог поиска/список выбора — реальный UI TestClient.
 				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"УстановитьЗначениеПоля\", Форма, \"")
 				   .append(escapeBslString(fieldName)).append("\", ").append(bslValueRef(fieldValue)).append(");\n");
 			} else {
-				bsl.append("\tРезДействия = СП_ДействияКлиент.УстановитьЗначение(Форма, \"").append(escapeBslString(fieldName))
-				   .append("\", ").append(bslValueRef(fieldValue)).append(");\n");
+				// Канал A (батч E1): примитив ВыбратьИзСписка — СписокВыбора элемента
+				// (точно/по подстроке), затем фолбэк УстановитьЗначение (отложенный
+				// выбор/поиск, ПутьКДанным). Формулировки без имени поля ('') тоже
+				// проходят через примитив (текущий элемент/отложенная механика).
+				bsl.append("\tРезДействия = СП_ДействияКлиент.ВыбратьИзСписка(Форма, \"")
+				   .append(escapeBslString(fieldName)).append("\", ").append(bslValueRef(fieldValue))
+				   .append(", ").append(exactSelect ? "Истина" : "Ложь").append(");\n");
 			}
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
 			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
