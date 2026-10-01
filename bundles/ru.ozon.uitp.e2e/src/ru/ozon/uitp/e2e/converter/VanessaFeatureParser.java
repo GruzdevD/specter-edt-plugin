@@ -260,14 +260,79 @@ public class VanessaFeatureParser {
 		return step;
 	}
 
+	/**
+	 * [rev2batch17] Извлечение параметров в кавычках с учётом экранирования
+	 * (общая утилита: используется парсером шагов и сопоставлением макросов
+	 * VanessaToBslConverter.matchMacroName — усечённые значения вызова макроса
+	 * сеяли в BSL обрезанные литералы).
+	 *
+	 * @param text исходный текст шага/вызова
+	 * @return список значений в кавычках (развернутые экранированные кавычки)
+	 */
+	public static List<String> extractQuotedValues(String text) {
+		List<String> out = new ArrayList<>();
+		if (text == null) {
+			return out;
+		}
+		int n = text.length();
+		int i = 0;
+		while (i < n) {
+			char c = text.charAt(i);
+			if (c != '"' && c != '\'') {
+				i++;
+				continue;
+			}
+			char quote = c;
+			StringBuilder value = new StringBuilder();
+			int j = i + 1;
+			boolean closed = false;
+			while (j < n) {
+				char v = text.charAt(j);
+				if (v == '\\' && j + 1 < n && (text.charAt(j + 1) == quote || text.charAt(j + 1) == '\\')) {
+					value.append(text.charAt(j + 1));
+					j += 2;
+					continue;
+				}
+				if (v == quote) {
+					if (quote == '"' && j + 1 < n && text.charAt(j + 1) == '"') {
+						// Vanessa-удвоение кавычки внутри значения
+						value.append('"');
+						j += 2;
+						continue;
+					}
+					closed = true;
+					j++;
+					break;
+				}
+				value.append(v);
+				j++;
+			}
+			if (closed) {
+				out.add(value.toString());
+				i = j;
+			} else {
+				// незакрытая кавычка — пара не собралась,
+				// сдвигаемся за открывающую кавычку и ищем следующую
+				i++;
+			}
+		}
+		return out;
+	}
+
 	private void extractParameters(String text, VanessaStep step) {
-		// Извлечение параметров в кавычках: "..." или '...'
-		// Звёздочка, а не плюс: пустое значение '...' = "" / '' должно извлекаться,
-		// иначе шаг «... имеет значение ''» (ожидание пустого поля) теряет третий параметр.
-		Pattern paramPattern = Pattern.compile("[\"']([^\"']*)[\"']");
-		Matcher matcher = paramPattern.matcher(text);
-		while (matcher.find()) {
-			step.addParameter(matcher.group(1));
+		// [rev2batch17] Извлечение параметров с учётом ЭКРАНИРОВАНИЯ кавычек.
+		// Прежний паттерн ["']([^"']*)["'] обрезал значение по ПЕРВОЙ внутренней
+		// кавычке: «я ввожу текст "ООО \"Новый Клиент\""` давал параметр «ООО \»
+		// без хвоста (rev2batch16: усечённые наименования в трассе, ненадёжный
+		// фолбэк по Наименованию). Поддержаны оба стиля экранирования:
+		//  * Gherkin-стиль:   "ООО \"Новый Клиент\""  (обратный слэш экранирует кавычку,
+		//    \\ — литеральный обратный слэш); экранированная кавычка разворачивается
+		//    в обычный символ — дальше escapeBslString корректно удвоит её в BSL-литерале;
+		//  * Vanessa-стиль:   "ООО ""Новый Клиент"""  (удвоение кавычки внутри значения).
+		// Открывающая кавычка задаёт тип закрывающей: апострофы внутри "..." не рвут
+		// значение (прежний паттерн рвал).
+		for (String value : extractQuotedValues(text)) {
+			step.addParameter(value);
 		}
 	}
 }

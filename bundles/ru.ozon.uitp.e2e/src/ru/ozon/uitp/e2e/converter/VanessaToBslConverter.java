@@ -1344,10 +1344,12 @@ public class VanessaToBslConverter {
 			return null;
 		}
 		// Фактические значения из кавычек текста вызова — попарно с именами параметров.
-		List<String> callValues = new ArrayList<>();
-		Matcher cm = QUOTED_PARAM_PATTERN.matcher(call);
-		while (cm.find()) {
-			callValues.add(cm.group(1).trim());
+		// [rev2batch17] извлечение с учётом экранирования кавычек (Gherkin \" и
+		// Vanessa ""): прежде значение вызова обрезалось по первой внутренней кавычке
+		// («ООО» без хвоста) — параметр макроса сеялся усечённым.
+		List<String> callValues = VanessaFeatureParser.extractQuotedValues(call);
+		for (int k = 0; k < callValues.size(); k++) {
+			callValues.set(k, callValues.get(k).trim());
 		}
 		Map<String, String> bound = new HashMap<>();
 		for (int k = 0; k < placeholders.size() && k < callValues.size(); k++) {
