@@ -1865,9 +1865,9 @@ public class VanessaToBslConverter {
 		if (text.contains("выпадающего списка") || text.contains("из списка") || text.contains("выбираю точное значение")) {
 			String fieldName = params.size() > 0 ? params.get(0) : "ПолеВыбора";
 			String fieldValue = params.size() > 1 ? params.get(1) : "";
-			// «я выбираю по строке "..."» — подстрочный выбор (E1: ВыбратьИзСписка Точно=Ложь);
-			// «выбираю точное значение» и дефолт — точное совпадение
-			boolean exactSelect = !text.contains("по строке");
+			// «я выбираю по строке "..."» / «выбираю по шаблону» — подстрочный выбор
+			// (E1: ВыбратьИзСписка Точно=Ложь); «выбираю точное значение» и дефолт — точное
+			boolean exactSelect = !text.contains("по строке") && !text.contains("по шаблону");
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
 			if (channelB) {
 				// Канал B сохраняет прежний путь (ВвестиТекст по полю): в подчинённом
