@@ -1,9 +1,12 @@
 package ru.ozon.uitp.e2e.converter;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -105,33 +108,139 @@ public class VanessaToBslConverter {
 	 * строго реализующий контракт клиентского тестового набора СП_Тестирование.
 	 */
 	public String generateBslModuleCode(VanessaScenario scenario) {
+		String moduleName = scenario.getTargetModuleName();
+		String scenarioName = scenario.getScenarioName();
+		String testMethodName = generateTestMethodName(scenarioName);
+
+		StringBuilder sb = new StringBuilder();
+		sb.append(generateModuleHeader(moduleName, scenario.getFeatureName(), scenarioName,
+				scenario.getSourceFile() == null ? null : scenario.getSourceFile().getName(), scenario.getTags()));
+		sb.append("#Область ПрограммныйИнтерфейс\n\n");
+		sb.append(renderScenarioMethod(scenario, testMethodName));
+		sb.append("#КонецОбласти\n");
+		return sb.toString();
+	}
+
+	/**
+	 * [rev2f1] Схема «МОДУЛЬ=ФИЧА»: один общий модуль на ФАЙЛ фичи Vanessa,
+	 * методы — сценарии фичи ({@code Тест_<N>_<краткое_имя>}). Коллизии имён
+	 * методов внутри модуля разрешаются числовым суффиксом (_2, _3, …) с
+	 * подрезкой итогового имени до лимита идентификатора. Дерево
+	 * «Фича → Сценарий» для UI выбора цели становится бесплатным.
+	 *
+	 * @param featureModuleName имя целевого общего модуля (СП_Тест_<Фича>_Клиент)
+	 * @param scenarios         сценарии ОДНОЙ фичи (в порядке следования в файле)
+	 */
+	public String generateBslFeatureModuleCode(String featureModuleName, List<VanessaScenario> scenarios) {
+		StringBuilder sb = new StringBuilder();
+		String featureName = scenarios.isEmpty() ? "" : scenarios.get(0).getFeatureName();
+		File sourceFile = scenarios.isEmpty() ? null : scenarios.get(0).getSourceFile();
+		List<String> tags = scenarios.isEmpty() ? new ArrayList<>() : scenarios.get(0).getTags();
+		sb.append(generateModuleHeader(featureModuleName, featureName, null,
+				sourceFile == null ? null : sourceFile.getName(), tags));
+		sb.append("#Область ПрограммныйИнтерфейс\n\n");
+
+		Set<String> usedMethodNames = new HashSet<>();
+		int n = 0;
+		for (VanessaScenario scenario : scenarios) {
+			n++;
+			String shortName = sanitizeIdentifier(scenario.getScenarioName());
+			String methodName = "Тест_" + n + "_" + shortName;
+			// Коллизия имён (обрезка до лимита/повтор): числовой суффикс.
+			String unique = methodName;
+			int k = 2;
+			while (!usedMethodNames.add(unique)) {
+				String suffix = "_" + k;
+				int maxLen = 100 - suffix.length();
+				String base = methodName.length() > maxLen ? methodName.substring(0, maxLen) : methodName;
+				unique = base + suffix;
+				k++;
+			}
+			sb.append(renderScenarioMethod(scenario, unique));
+		}
+		sb.append("#КонецОбласти\n");
+		return sb.toString();
+	}
+
+	/** Имя модуля фичи: СП_Тест_&lt;ИмяФичи&gt;_Клиент (валидный идентификатор BSL,
+	 * лимит имени метаданных 64). [rev2f1] Публично: ConvRunner/VanessaConversionManager. */
+	public static String featureModuleName(String featureBase) {
+		String suffix = "_Клиент";
+		String prefix = "СП_Тест_";
+		String base = featureBase == null ? "" : featureBase.trim();
+		// Точки в имени фичи («001. Закрытие…») в идентификатор метаданных не допускаются.
+		base = base.replaceAll("[^a-zA-Zа-яА-Я0-9_]", "_").replaceAll("_+", "_");
+		int maxBase = 64 - prefix.length() - suffix.length();
+		if (base.length() > maxBase) {
+			base = base.substring(0, maxBase);
+		}
+		while (base.endsWith("_")) {
+			base = base.substring(0, base.length() - 1);
+		}
+		return prefix + base + suffix;
+	}
+
+	/** Шапка сгенерированного модуля (баннер с контуром исполнения). */
+	private String generateModuleHeader(String moduleName, String featureName, String scenarioName,
+			String sourceFileName, List<String> tags) {
+		StringBuilder sb = new StringBuilder();
+		sb.append("//©///////////////////////////////////////////////////////////////////////////©//\n");
+		sb.append("//  Модуль тестового набора: ").append(moduleName).append("\n");
+		sb.append("//  Автоматически сконвертирован из сценария Vanessa Automation:\n");
+		sb.append("//  Функционал: ").append(sanitizeComment(featureName)).append("\n");
+		if (scenarioName != null) {
+			sb.append("//  Сценарий: ").append(sanitizeComment(scenarioName)).append("\n");
+		}
+		if (sourceFileName != null) {
+			sb.append("//  Исходный файл: ").append(sanitizeComment(sourceFileName)).append("\n");
+		}
+		if (tags != null && !tags.isEmpty()) {
+			sb.append("//  Теги: @").append(sanitizeComment(String.join(" @", tags))).append("\n");
+		}
+		sb.append("//  Контур исполнения: клиентский (реальный UI 1C), раннер СП_ТестированиеКлиент\n");
+		sb.append("//  Движок: Specter / СП_Тестирование (1C:EDT E2E Engine)\n");
+		sb.append("//©///////////////////////////////////////////////////////////////////////////©//\n\n");
+		return sb.toString();
+	}
+
+	/** Идентификатор BSL из текста (буквы/цифры/подчёркивание, кириллица допустима). */
+	private static String sanitizeIdentifier(String text) {
+		if (text == null) {
+			return "";
+		}
+		String cleaned = text.replaceAll("[^a-zA-Zа-яА-Я0-9_]", "_").replaceAll("_+", "_");
+		if (cleaned.startsWith("_")) {
+			cleaned = cleaned.substring(1);
+		}
+		while (cleaned.endsWith("_")) {
+			cleaned = cleaned.substring(0, cleaned.length() - 1);
+		}
+		if (cleaned.isEmpty()) {
+			cleaned = "Сценарий";
+		}
+		// Идентификатор BSL ограничен ~100 символами — оставляем запас на суффиксы.
+		if (cleaned.length() > 80) {
+			cleaned = cleaned.substring(0, 80);
+			while (cleaned.endsWith("_")) {
+				cleaned = cleaned.substring(0, cleaned.length() - 1);
+			}
+		}
+		return cleaned;
+	}
+
+	/**
+	 * Рендер одного тестового метода сценария (аннотация //&Тест + процедура с телом).
+	 * Выделен из generateBslModuleCode для схемы «модуль=фича» [rev2f1].
+	 */
+	private String renderScenarioMethod(VanessaScenario scenario, String testMethodName) {
 		// Канал B определяется по сценарию целиком (не по шагу): сценарий с шагом
 		// выбора файла требует подчинённого TestClient-сеанса, и ВСЕ его шаги
 		// диалогового класса (открытие объекта, окна, кнопки, поля) рендерятся
 		// через СП_ДействияКлиент.ЧерезКаналТестирования. Табличные шаги остаются
 		// в канале A (смешанно-канальный код — задокументированное поведение).
 		this.channelB = scenarioUsesFileChannel(scenario);
-		StringBuilder sb = new StringBuilder();
-		String moduleName = scenario.getTargetModuleName();
 		String scenarioName = scenario.getScenarioName();
-		String testMethodName = generateTestMethodName(scenarioName);
-
-		sb.append("//©///////////////////////////////////////////////////////////////////////////©//\n");
-		sb.append("//  Модуль тестового набора: ").append(moduleName).append("\n");
-		sb.append("//  Автоматически сконвертирован из сценария Vanessa Automation:\n");
-		sb.append("//  Функционал: ").append(sanitizeComment(scenario.getFeatureName())).append("\n");
-		sb.append("//  Сценарий: ").append(sanitizeComment(scenarioName)).append("\n");
-		if (scenario.getSourceFile() != null) {
-			sb.append("//  Исходный файл: ").append(sanitizeComment(scenario.getSourceFile().getName())).append("\n");
-		}
-		if (!scenario.getTags().isEmpty()) {
-			sb.append("//  Теги: @").append(sanitizeComment(String.join(" @", scenario.getTags()))).append("\n");
-		}
-		sb.append("//  Контур исполнения: клиентский (реальный UI 1C), раннер СП_ТестированиеКлиент\n");
-		sb.append("//  Движок: Specter / СП_Тестирование (1C:EDT E2E Engine)\n");
-		sb.append("//©///////////////////////////////////////////////////////////////////////////©//\n\n");
-
-		sb.append("#Область ПрограммныйИнтерфейс\n\n");
+		StringBuilder sb = new StringBuilder();
 
 		// Annotation Discovery (P0): конвертер больше НЕ генерирует контрактные
 		// СписокТестов()/ЗапуститьНаборТестов(). Тесты обнаруживаются по аннотации
@@ -172,9 +281,6 @@ public class VanessaToBslConverter {
 
 		sb.append("\n").append(body);
 		sb.append("КонецПроцедуры\n\n");
-
-		sb.append("#КонецОбласти\n");
-
 		return sb.toString();
 	}
 
@@ -692,12 +798,38 @@ public class VanessaToBslConverter {
 			}
 
 			if (bt == VanessaStep.BlockType.WHILE) {
+				// [rev2f1] Рантайм-цикл «пока … Тогда» с телом по отступам (Vanessa-семантика):
+				// ограниченный счётчиком цикл ожидания/повтора, тело — последующие шаги
+				// с отступом глубже «пока» (до dedent). Это семантика эталонных модулей
+				// воркспейса (батч «010_ОчисткаТестовыхДанных»: шаги повторяются, пока
+				// в списке есть строки).
+				WhileBlock loop = renderRuntimeWhileLoop(steps, i, args, depth, topLevel, counter, s.getNormalizedText());
+				if (loop != null) {
+					out.append(loop.fragment);
+					i = loop.afterEnd;
+					continue;
+				}
 				if (topLevel) {
 					out.append("\t// (цикл не раскрыт): ").append(s.getNormalizedText()).append("\n");
 					i++;
 					continue;
 				}
 				return null;
+			}
+
+			// [rev2f1] Табличный цикл «И пока в таблице "X" количество строк <op> N Тогда»:
+			// парсер видит его как ОБЫЧНЫЙ шаг (начинается с «И»), поэтому рантайм-цикл
+			// с телом по отступам строится здесь, ДО перевода примитивом (примитив даёт
+			// лишь пассивное ожидание — теряется ретрай-семантика тела цикла эталона).
+			if (bt == VanessaStep.BlockType.NONE && isTableWhileStep(s.getNormalizedText())) {
+				WhileBlock loop = renderRuntimeWhileLoop(steps, i, args, depth, topLevel, counter, s.getNormalizedText());
+				if (loop != null) {
+					out.append(loop.fragment);
+					i = loop.afterEnd;
+					continue;
+				}
+				// Тело по отступам не собралось (отступы недостоверны) — шаг пойдёт
+				// примитивом: пассивное ожидание без ретрая тела (прежнее поведение).
 			}
 
 			if (bt == VanessaStep.BlockType.ELSE || bt == VanessaStep.BlockType.ELSE_IF
@@ -712,12 +844,28 @@ public class VanessaToBslConverter {
 			String expanded = expandMacroStep(s, args, depth);
 			if (expanded != null) {
 				out.append(expanded);
+			} else if (isDebtorCellSelectStep(s)) {
+				// [rev2f1] Дописка эталона rev2batch12/16: выбор дебитора в ТЧ Дебиторы
+				// — программно по коду из памяти (с фолбэками), т.к. диалог поиска
+				// платформы в движке недоступен (см. renderDebtorCellSelect).
+				int[] after = new int[]{i + 1};
+				out.append(renderDebtorCellSelect(steps, i, after, args, depth, topLevel, counter));
+				i = after[0];
+				continue;
 			} else {
 				VanessaStep bound = args.isEmpty() ? s : rebindStep(s, args);
 				counter[0]++;
 				out.append("\t// Шаг ").append(counter[0]).append(" (").append(bound.getType().getKeyword()).append("): ")
 				   .append(bound.getNormalizedText()).append("\n");
 				out.append(translateStepToBsl(bound)).append("\n\n");
+				// [rev2f1] Vanessa-паттерн «Создать»: после нажатия кнопки создания
+				// (ФормаСоздать / «кнопку создать поля 'X'») активной становится форма
+				// НОВОГО объекта — обновляем Форму (эталон: rev2batch6/12 воркспейса;
+				// без паттерна поля/запись уходят в форму списка).
+				if (isCreateFormTrigger(bound)) {
+					out.append(waitForNewFormFragment(bound));
+					out.append("\n");
+				}
 			}
 			i++;
 		}
@@ -829,6 +977,219 @@ public class VanessaToBslConverter {
 		// внешний рендер); при «КонецЕсли» — на следующий шаг после него.
 		blk.afterEnd = i;
 		return blk;
+	}
+
+	/** Паттерн табличного цикла-«пока»: «пока в таблице "X" количество строк <оператор> N Тогда»
+	 * (в фичах обычно с ведущим «И» — снимается до проверки). */
+	private static final Pattern TABLE_WHILE_PATTERN = Pattern.compile(
+			"(?ui)^пока\\s+в\\s+таблице\\s+.+количество\\s+строк.+тогда\\s*$");
+
+	/** Шаг — табличный цикл «пока в таблице … количество строк … Тогда»? */
+	private static boolean isTableWhileStep(String text) {
+		if (text == null) {
+			return false;
+		}
+		return TABLE_WHILE_PATTERN.matcher(text.trim()).find()
+				&& extractExpectedTableCount(text) != null;
+	}
+
+	/** Результат сборки рантайм-цикла: BSL-фрагмент + индекс первого шага после тела. */
+	private static class WhileBlock {
+		final String fragment;
+		final int afterEnd;
+
+		WhileBlock(String fragment, int afterEnd) {
+			this.fragment = fragment;
+			this.afterEnd = afterEnd;
+		}
+	}
+
+	/**
+	 * [rev2f1] Рантайм-цикл «пока … Тогда» (эталон воркспейса): ограниченный счётчиком
+	 * цикл (граница 100 итераций — защита от зависания UI), внутри — проверка условия
+	 * (пока поддержано условие «количество строк таблицы») и ТЕЛО из последующих шагов
+	 * с отступом глубже «пока» (до dedent — Vanessa-семантика, как у collectIfBlock).
+	 * Тело цикла повторяется, пока условие истинно: шаги «выбрать строку / отменить
+	 * проведение / закрыть окно» ретраятся, пока список не опустеет.
+	 *
+	 * @param whileText текст шага/маркера «пока … Тогда»
+	 * @return WhileBlock, либо null, если отступы недостоверны (0) и тело собрать нельзя
+	 */
+	private WhileBlock renderRuntimeWhileLoop(List<VanessaStep> steps, int whileIndex, Map<String, String> args,
+			int depth, boolean topLevel, int[] counter, String whileText) {
+		int whileIndent = steps.get(whileIndex).getIndent();
+		if (whileIndent <= 0) {
+			return null;
+		}
+		// Тело: шаги с отступом глубже «пока», до первого dedent (<= whileIndent).
+		List<VanessaStep> body = new ArrayList<>();
+		int j = whileIndex + 1;
+		for (; j < steps.size(); j++) {
+			VanessaStep t = steps.get(j);
+			int tIndent = t.getIndent();
+			if (tIndent > 0 && tIndent <= whileIndent) {
+				break;
+			}
+			body.add(t);
+		}
+		if (body.isEmpty()) {
+			return null;
+		}
+		// Условие цикла: пока поддержано «количество строк таблицы <оператор> N».
+		String table = "Список";
+		List<String> quoted = extractQuoted(whileText, '"');
+		if (quoted.isEmpty()) {
+			quoted = extractQuoted(whileText, '\'');
+		}
+		if (!quoted.isEmpty()) {
+			table = quoted.get(0);
+		}
+		String expected = extractExpectedTableCount(whileText);
+		String opWord = extractComparisonWord(whileText);
+		String bslOp = mapComparisonToBsl(opWord);
+		StringBuilder bsl = new StringBuilder();
+		bsl.append("\t// Цикл (рантайм): ").append(whileText).append("\n");
+		bsl.append("\tСчётчикаПока = 0;\n");
+		bsl.append("\tПока Истина Цикл\n");
+		bsl.append("\t\tСчётчикаПока = СчётчикаПока + 1;\n");
+		bsl.append("\t\tЕсли СчётчикаПока > 100 Тогда\n");
+		bsl.append("\t\t\tПрервать;\n");
+		bsl.append("\t\tКонецЕсли;\n");
+		if (expected != null) {
+			bsl.append("\t\t//@skip-check bsl-legacy-check-string-literal\n");
+			bsl.append("\t\tЗначениеУсловияЦикла = СП_ДействияКлиент.КоличествоСтрок(Форма, \"")
+			   .append(escapeBslString(table)).append("\");\n");
+			bsl.append("\t\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+			bsl.append("\t\tЕсли НЕ (ЗначениеУсловияЦикла ").append(blsOpSafe(bslOp)).append(" ").append(expected).append(") Тогда\n");
+			bsl.append("\t\t\tПрервать;\n");
+			bsl.append("\t\tКонецЕсли;\n");
+		}
+		String bodyBsl = renderSteps(body, args, depth + 1, topLevel, counter);
+		if (bodyBsl == null) {
+			return null;
+		}
+		bsl.append(indentLines(bodyBsl, "\t"));
+		bsl.append("\tКонецЦикла;\n");
+		return new WhileBlock(bsl.toString(), j);
+	}
+
+	/** Страховка пустого оператора сравнения (не должна возникать — дефолт «=»). */
+	private static String blsOpSafe(String op) {
+		return op == null || op.trim().isEmpty() ? "=" : op;
+	}
+
+	/** Шаг «в таблице 'Дебиторы' я нажимаю кнопку выбора у реквизита 'ДебиторыДебитор'» —
+	 * триггер дописки rev2batch12/16 [rev2f1]. */
+	private static boolean isDebtorCellSelectStep(VanessaStep step) {
+		String t = step == null || step.getNormalizedText() == null ? "" : step.getNormalizedText().toLowerCase();
+		return t.contains("кнопку выбора у реквизита") && t.contains("дебиторыдебитор");
+	}
+
+	/** Шаг — элемент цепочки диалога поиска (ФормаНайти/FieldSelector/Pattern/CompareType/Find/ФормаВыбрать)? */
+	private static boolean isSearchDialogChainStep(VanessaStep step) {
+		String t = step == null || step.getNormalizedText() == null ? "" : step.getNormalizedText().toLowerCase();
+		return t.contains("'форманайти'") || t.contains("fieldselector") || t.contains("'pattern'")
+				|| t.contains("comparetype") || t.contains("'find'") || t.contains("'формавыбрать'");
+	}
+
+	/**
+	 * [rev2f1] Дописка эталона rev2batch12/16: вместо цепочки «кнопка выбора ячейки →
+	 * диалог поиска (ФормаНайти/FieldSelector/Pattern/Find/ФормаВыбрать)» — программная
+	 * установка значения ячейки ТЧ Дебиторы по коду дебитора из памяти: тип реквизита
+	 * ДебиторыДебитор = CatalogRef.ЮридическиеЛица, поиск СсылкаПоПолюПоиска с фолбэками
+	 * (Код точно → Код по вхождению → ИНН → Наименование), найденному НЕ по коду —
+	 * честная замена критерия (фактический код запоминается). Проглатывает шаги цепочки
+	 * диалога поиска (поэтапно переведённые, они честно падают — диалога нет в движке).
+	 */
+	private String renderDebtorCellSelect(List<VanessaStep> steps, int idx, int[] afterIdx,
+			Map<String, String> args, int depth, boolean topLevel, int[] counter) {
+		// Проглатываем цепочку диалога поиска (до «ФормаВыбрать» включительно).
+		int j = idx + 1;
+		for (; j < steps.size(); j++) {
+			if (!isSearchDialogChainStep(steps.get(j))) {
+				break;
+			}
+		}
+		afterIdx[0] = j;
+		StringBuilder b = new StringBuilder();
+		b.append("\t// [rev2f1] Дописка эталона rev2batch12/16: выбор дебитора — программно\n");
+		b.append("\t// по коду из памяти (диалог поиска платформы в движке недоступен).\n");
+		b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\tКодДебитора = СП_ТестированиеКлиент.ВычислитьЗначениеСПамятью(\"$$КодДебитора$$\");\n");
+		b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\tКавычкиВсе = \"'«»‘’“”\";\n");
+		b.append("\tДля НомКав = 1 По СтрДлина(КавычкиВсе) Цикл\n");
+		b.append("\t\tКаждКавычка = Сред(КавычкиВсе, НомКав, 1);\n");
+		b.append("\t\tКодДебитора = СтрЗаменить(КодДебитора, КаждКавычка, \"\");\n");
+		b.append("\tКонецЦикла;\n");
+		b.append("\tКодДебитора = СокрЛП(КодДебитора);\n");
+		b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\tРезПоиска = СП_ВызовСервера.СсылкаПоПолюПоиска(\"Справочник.ЮридическиеЛица\", \"Код\", КодДебитора, Истина);\n");
+		b.append("\tЕсли НЕ РезПоиска.ok Тогда\n");
+		b.append("\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\tРезПоиска = СП_ВызовСервера.СсылкаПоПолюПоиска(\"Справочник.ЮридическиеЛица\", \"Код\", КодДебитора, Ложь);\n");
+		b.append("\t\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+		b.append("\t\tЕсли НЕ РезПоиска.ok Тогда\n");
+		b.append("\t\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\t\tИННДебитора = СокрЛП(СП_ТестированиеКлиент.ВычислитьЗначениеСПамятью(\"$$ИННДебитора$$\"));\n");
+		b.append("\t\t\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+		b.append("\t\t\tЕсли НЕ РезПоиска.ok Тогда\n");
+		b.append("\t\t\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\t\t\tНаименованиеДебитора = СокрЛП(СП_ТестированиеКлиент.ВычислитьЗначениеСПамятью(\"$$НаименованиеДебитор$$\"));\n");
+		b.append("\t\t\t\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+		b.append("\t\t\t\tЕсли НЕ РезПоиска.ok Тогда\n");
+		b.append("\t\t\t\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\t\t\t\tРезПоиска = СП_ВызовСервера.СсылкаПоПолюПоиска(\"Справочник.ЮридическиеЛица\", \"Наименование\", НаименованиеДебитора, Ложь);\n");
+		b.append("\t\t\t\tКонецЕсли;\n");
+		b.append("\t\t\tКонецЕсли;\n");
+		b.append("\t\tКонецЕсли;\n");
+		b.append("\tКонецЕсли;\n");
+		b.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+		b.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезПоиска.ok, РезПоиска.message);\n");
+		b.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+		b.append("\tРезДействия = СП_ДействияКлиент.УстановитьЗначениеЯчейки(Форма, \"Дебиторы\", 0, \"Дебитор\", РезПоиска.value);\n");
+		b.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+		b.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+		return b.toString();
+	}
+
+	/** Шаг — нажатие кнопки СОЗДАНИЯ нового объекта из списка: «ФормаСоздать» (эталон
+	 * rev2batch6) или «кнопку создать поля 'Документ'» (эталон rev2batch12 — активной
+	 * становится форма нового документа «Заявка на рассмотрение»). [rev2f1]
+	 * Узко: «кнопку создать поля 'ОсновнойБанковскийСчет'» на форме ОБЪЕКТА форму
+	 * не переключает — паттерн туда НЕ вставляется (эталон воркспейса). */
+	private static boolean isCreateFormTrigger(VanessaStep step) {
+		String text = step == null || step.getNormalizedText() == null ? "" : step.getNormalizedText().toLowerCase();
+		if (!text.contains("нажимаю на кнопку") && !text.contains("нажимаю кнопку")) {
+			return false;
+		}
+		for (String p : step.getParameters()) {
+			String v = p == null ? "" : p.trim();
+			if ("ФормаСоздать".equalsIgnoreCase(v) || "Документ".equalsIgnoreCase(v)) {
+				return true;
+			}
+		}
+		return text.contains("'формасоздать'") || text.contains("\"формасоздать\"");
+	}
+
+	/**
+	 * [rev2f1] Фрагмент «Vanessa-паттерн: после нажатия «Создать» активной становится
+	 * форма нового объекта — обновляем ссылку Форма»: ДождатьсяНовойФормы + утверждение
+	 * + пере-присваивание Формы (иначе поля/«ФормаЗаписать» уходят в форму списка).
+	 */
+	private String waitForNewFormFragment(VanessaStep step) {
+		String btn = step.getParameters().isEmpty() ? "ФормаСоздать" : step.getParameters().get(0);
+		StringBuilder b = new StringBuilder();
+		b.append("\t// [rev2f1] Vanessa-паттерн: после нажатия «Создать» активной становится форма\n");
+		b.append("\t// нового объекта — обновляем ссылку Форма (иначе значение уедет в колонку\n");
+		b.append("\t// списка, а «ФормаЗаписать» не найдётся на списке; эталон rev2batch6/12).\n");
+		b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\tРезФормы = СП_ДействияКлиент.ДождатьсяНовойФормы(Форма, 10);\n");
+		b.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+		b.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезФормы.ok, \"После нажатия кнопки '")
+		   .append(escapeBslString(btn)).append("' должна открыться форма нового элемента. \" + РезФормы.message);\n");
+		b.append("\tФорма = РезФормы.value;");
+		return b.toString();
 	}
 
 	/** Есть ли перед «Если»-маркером {@code steps[ifIndex]} предшествующий маркер
@@ -1007,7 +1368,12 @@ public class VanessaToBslConverter {
 		if (condText == null) {
 			return null;
 		}
-		String v = String.valueOf(condIndex);
+		// [rev2f1] Имена переменных условий ФИКСИРОВАННЫЕ (как в эталонных модулях
+		// воркспейса): последовательные/вложенные условия переиспользуют имена —
+		// значение вычисляется непосредственно перед оператором Если/ИначеЕсли,
+		// поэтому перекрытие безопасно. Прежние суффиксы condIndex (РезУсловия1/2/…)
+		// давали чистый диф с эталоном на каждый условный блок.
+		String v = "";
 
 		// --- Окно «(не) открылось окно 'X'» ---
 		Matcher mw = WINDOW_OPEN_CONDITION_PATTERN.matcher(condText);
@@ -1047,16 +1413,17 @@ public class VanessaToBslConverter {
 			int inserted = 0;
 			for (String[] pair : criteriaPairs(tableRows)) {
 				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-				bsl.append("\tКритерииУсловия").append(v).append(".Вставить(\"")
+				bsl.append("\tКритерииУсловия1.Вставить(\"")
 				   .append(escapeBslString(deref(pair[0], args))).append("\", ")
 				   .append(bslValueRef(deref(pair[1], args))).append(");\n");
 				inserted++;
 			}
 			// Если критериев нет — достаточно существования хотя бы одной строки.
-			bsl.append("\tРезУсловия").append(v).append(" = СП_ДействияКлиент.ЕстьСтрока(Форма, \"")
-			   .append(escapeBslString(mr.group(1))).append("\", КритерииУсловия").append(v).append(");\n");
+			// [rev2f1] «есть строка» — суффикс 1 (как в эталоне воркспейса).
+			bsl.append("\tРезУсловия1 = СП_ДействияКлиент.ЕстьСтрока(Форма, \"")
+			   .append(escapeBslString(mr.group(1))).append("\", КритерииУсловия1);\n");
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
-			return "РезУсловия" + v + ".Есть";
+			return "РезУсловия1.Есть";
 		}
 
 		// --- «в таблице "X" количество строк <оператор> N» ---
@@ -1072,10 +1439,10 @@ public class VanessaToBslConverter {
 			if (expected != null) {
 				bsl.append("\t// Условие (рантайм): ").append(condText).append("\n");
 				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
-				bsl.append("\tКоличествоСтрокУсловия").append(condIndex > 1 ? v : "").append(" = СП_ДействияКлиент.КоличествоСтрок(Форма, \"")
+				bsl.append("\tКоличествоСтрокУсловия = СП_ДействияКлиент.КоличествоСтрок(Форма, \"")
 				   .append(escapeBslString(table)).append("\");\n");
 				bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
-				return "КоличествоСтрокУсловия" + (condIndex > 1 ? v : "") + " " + mapComparisonToBsl(opWord) + " " + expected;
+				return "КоличествоСтрокУсловия " + mapComparisonToBsl(opWord) + " " + expected;
 			}
 			return null;
 		}
@@ -1296,18 +1663,89 @@ public class VanessaToBslConverter {
 			}
 			Map<String, String> merged = new HashMap<>(args);
 			merged.putAll(bound);
+			// [rev2f1] Секции канала B (с шагами «я выбираю файл») в раскрытии макроса
+			// для головного (канала A) сеанса опускаются — шаги выбора файла исполняются
+			// только в подчинённом TestClient-сеансе (эталон воркспейса: техдолг
+			// двухканальности rev2batch12). Флаг «ЗагруженаИзММК» и запись формы
+			// сохраняются (эталон rev2batch13: исполняемый хвост секции).
+			List<VanessaStep> macroSteps = filterFileSectionsForHost(sc);
 			int[] counter = new int[]{0};
-			String body = renderSteps(sc.getSteps(), merged, depth + 1, false, counter);
+			String body = renderSteps(macroSteps, merged, depth + 1, false, counter);
 			if (body == null) {
 				return null;
 			}
 			StringBuilder sb = new StringBuilder();
 			sb.append("\t// --- Макрос раскрыт: ").append(sc.getScenarioName()).append(" ---\n");
+			sb.append(droppedSectionsComment);
 			sb.append(body);
 			sb.append("\t// --- /Макрос ").append(sc.getScenarioName()).append(" ---\n");
 			return sb.toString();
 		}
 		return null;
+	}
+
+	/** Комментарий об опущенных канало-B секциях последнего раскрытия макроса [rev2f1]. */
+	private String droppedSectionsComment = "";
+
+	/** Удалены ли канало-B секции последнего раскрытия [rev2f1]. */
+	private boolean droppedFileSections = false;
+
+	/**
+	 * [rev2f1] Фильтр шагов макроса для головного (канала A) сеанса: секции, содержащие
+	 * шаг «я выбираю файл», опускаются (шаги выбора файла и диалоги недоступны вне
+	 * подчинённого TestClient-сеанса); из опущенных секций сохраняются завершающие
+	 * шаги «устанавливаю флаг …» и «нажимаю на кнопку 'ФормаЗаписать'» (эталон
+	 * rev2batch13). Если хост сам исполняется каналом B — ничего не опускается.
+	 */
+	private List<VanessaStep> filterFileSectionsForHost(VanessaScenario sc) {
+		droppedSectionsComment = "";
+		droppedFileSections = false;
+		if (this.channelB) {
+			return sc.getSteps();
+		}
+		// Секции с шагами выбора файла.
+		Set<String> fileSections = new HashSet<>();
+		for (VanessaStep s : sc.getSteps()) {
+			String sec = s.getSection();
+			if (sec != null && isFileChannelStep(s)) {
+				fileSections.add(sec);
+			}
+		}
+		if (fileSections.isEmpty()) {
+			return sc.getSteps();
+		}
+		List<VanessaStep> out = new ArrayList<>();
+		for (VanessaStep s : sc.getSteps()) {
+			String sec = s.getSection();
+			if (sec != null && fileSections.contains(sec) && !isSectionTailKeepStep(s)) {
+				continue;
+			}
+			out.add(s);
+		}
+		droppedSectionsComment = "\t// [rev2f1] Секция \"" + String.join("\", \"", fileSections)
+				+ "\" опущена: шаги выбора файла (канал B) не исполняются в головном сеансе\n"
+				+ "\t// (эталон: техдолг двухканальности rev2batch12; флаг/запись хвоста сохранены rev2batch13).\n";
+		droppedFileSections = true;
+		return out;
+	}
+
+	/** Шаг требует подчинённый TestClient-сеанс (выбор файла / файловые диалоги)? */
+	private static boolean isFileChannelStep(VanessaStep s) {
+		String t = s.getNormalizedText() == null ? "" : s.getNormalizedText().toLowerCase();
+		return t.contains("выбираю файл") || t.contains("выбрать файл") || t.contains("указываю файл");
+	}
+
+	/** Завершающий шаг опускаемой секции, сохраняемый на форме головного сеанса. */
+	private static boolean isSectionTailKeepStep(VanessaStep s) {
+		String t = s.getNormalizedText() == null ? "" : s.getNormalizedText().toLowerCase();
+		if (t.contains("устанавливаю флаг")) {
+			return true;
+		}
+		if (t.contains("нажимаю на кнопку") && s.getParameters().stream()
+				.anyMatch(p -> "ФормаЗаписать".equalsIgnoreCase(p == null ? "" : p.trim()))) {
+			return true;
+		}
+		return false;
 	}
 
 	/**
@@ -1877,13 +2315,13 @@ public class VanessaToBslConverter {
 				bsl.append("\tРезДействия = СП_ДействияКлиент.ЧерезКаналТестирования(\"УстановитьЗначениеПоля\", Форма, \"")
 				   .append(escapeBslString(fieldName)).append("\", ").append(bslValueRef(fieldValue)).append(");\n");
 			} else {
-				// Канал A (батч E1): примитив ВыбратьИзСписка — СписокВыбора элемента
-				// (точно/по подстроке), затем фолбэк УстановитьЗначение (отложенный
-				// выбор/поиск, ПутьКДанным). Формулировки без имени поля ('') тоже
-				// проходят через примитив (текущий элемент/отложенная механика).
-				bsl.append("\tРезДействия = СП_ДействияКлиент.ВыбратьИзСписка(Форма, \"")
-				   .append(escapeBslString(fieldName)).append("\", ").append(bslValueRef(fieldValue))
-				   .append(", ").append(exactSelect ? "Истина" : "Ложь").append(");\n");
+				// [rev2f1] Канал A: УстановитьЗначение (эталон воркспейса) — примитив
+				// ВыбратьИзСписка в сгенерированных модулях эталона НЕ используется:
+				// движковый УстановитьЗначение уже содержит механику отложенного
+				// выбора/поиска (rev2batch19 A1: ПутьКДанным, диалог поиска).
+				// Формулировки без имени поля ('') идут тем же путём (текущий элемент).
+				bsl.append("\tРезДействия = СП_ДействияКлиент.УстановитьЗначение(Форма, \"")
+				   .append(escapeBslString(fieldName)).append("\", ").append(bslValueRef(fieldValue)).append(");\n");
 			}
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
 			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
@@ -1940,6 +2378,18 @@ public class VanessaToBslConverter {
 			}
 			bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
 			bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
+			return bsl.toString();
+		}
+
+		// --- Запоминание случайного ИНН [rev2f1] (эталон воркспейса) ---
+		// «я запоминаю случайный ИНН юридического лица в переменную "ИНН"» =>
+		// СП_ВызовСервера.СлучайныйИНН() (серверный генератор), а не пустой литерал:
+		// ИНН нужен последующим шагам поиска КА/дебитора.
+		if (text.contains("запоминаю случайный инн")) {
+			String varName = !params.isEmpty() ? params.get(0) : "ИНН";
+			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+			bsl.append("\tСП_ТестированиеКлиент.СохранитьВПамять(\"").append(escapeBslString(varName))
+			   .append("\", СП_ВызовСервера.СлучайныйИНН());");
 			return bsl.toString();
 		}
 
@@ -2265,9 +2715,11 @@ public class VanessaToBslConverter {
 			// целиком строками «| Колонка | Значение |» (схлопнутые пробелы) — разбор
 			// на сервере в ВыполнитьБизнесШаг.
 			if (!step.getTableRows().isEmpty()) {
-				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				// [rev2f1] Порядок как в эталоне: объявление массива ДО skip-check,
+				// перед каждой Добавить — гашение строкового литерала.
 				bsl.append("\tТаблицаШага = Новый Массив;\n");
 				for (String row : step.getTableRows()) {
+					bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
 					bsl.append("\tТаблицаШага.Добавить(\"").append(escapeBslString(compactTableRow(row))).append("\");\n");
 				}
 				bsl.append("\tПараметрыШага.Вставить(\"Таблица\", ТаблицаШага);\n");

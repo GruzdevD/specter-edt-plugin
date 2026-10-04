@@ -30,6 +30,9 @@ public class VanessaFeatureParser {
 	private List<String> docstringLines = new ArrayList<>();
 	private boolean docstringPending = false;
 
+	/** [rev2f1] Текущая секция сценария (маркер «* Имя секции»); null до первой секции. */
+	private String currentSection = null;
+
 	/**
 	 * Парсит .feature файл и возвращает список найденных сценариев.
 	 */
@@ -46,6 +49,7 @@ public class VanessaFeatureParser {
 		docstringLanguage = "bsl";
 		docstringLines = new ArrayList<>();
 		docstringPending = false;
+		currentSection = null;
 
 		try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
 			String line;
@@ -73,6 +77,14 @@ public class VanessaFeatureParser {
 				Matcher featureMatcher = FEATURE_PATTERN.matcher(line);
 				if (featureMatcher.find()) {
 					featureName = featureMatcher.group(1).trim();
+					continue;
+				}
+
+				// [rev2f1] Маркер секции сценария Vanessa («* Имя секции»): запоминаем
+				// для последующих шагов (конвертер опускает канало-B секции при
+				// раскрытии макросов; маркер сам шагом НЕ является).
+				if (trimmed.startsWith("*") && trimmed.length() > 1) {
+					currentSection = trimmed.substring(1).trim();
 					continue;
 				}
 
@@ -128,6 +140,7 @@ public class VanessaFeatureParser {
 						VanessaStep.StepType type = mapStepType(keyword);
 						VanessaStep step = new VanessaStep(type, stepText, lineNum);
 						step.setIndent(indentOf(line));
+						step.setSection(currentSection);
 						extractParameters(stepText, step);
 
 						currentScenario.addStep(step);
@@ -145,6 +158,7 @@ public class VanessaFeatureParser {
 						if (block != VanessaStep.BlockType.NONE) {
 							VanessaStep blockStep = makeBlockStep(block, trimmed, lineNum);
 							blockStep.setIndent(indentOf(line));
+							blockStep.setSection(currentSection);
 							currentScenario.addStep(blockStep);
 						}
 					}

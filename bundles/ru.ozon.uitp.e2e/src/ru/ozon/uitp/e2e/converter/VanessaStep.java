@@ -67,6 +67,13 @@ public class VanessaStep {
 	 */
 	private String codeBlock;
 
+	/**
+	 * [rev2f1] Имя секции сценария Vanessa (маркер «* Имя секции» в .feature, например
+	 * «Загрузка пакета первичных документов»). null — шаг до первой секции.
+	 * Используется конвертером для опускания канало-B секций при раскрытии макросов.
+	 */
+	private String section;
+
 	public VanessaStep(StepType type, String rawText, int lineNumber) {
 		this.type = type;
 		this.rawText = rawText;
@@ -137,5 +144,14 @@ public class VanessaStep {
 	/** Есть ли у шага прикреплённый docstring-код («"""bsl … """»). */
 	public boolean hasCodeBlock() {
 		return codeBlock != null && !codeBlock.isEmpty();
+	}
+
+	/** Имя секции сценария («* Имя секции») либо null (до первой секции). [rev2f1] */
+	public String getSection() {
+		return section;
+	}
+
+	public void setSection(String section) {
+		this.section = section;
 	}
 }
