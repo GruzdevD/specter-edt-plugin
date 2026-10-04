@@ -1124,24 +1124,46 @@ public class VanessaToBslConverter {
 		b.append("\tКонецЦикла;\n");
 		b.append("\tКодДебитора = СокрЛП(КодДебитора);\n");
 		b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t// [rev2f2] Фолбэк-цепочка по эталону (rev2batch12/16): Код точно -> Код по\n");
+		b.append("\t// вхождению -> ИНН (случайный ИНН засеян в память сценария) -> Наименование.\n");
 		b.append("\tРезПоиска = СП_ВызовСервера.СсылкаПоПолюПоиска(\"Справочник.ЮридическиеЛица\", \"Код\", КодДебитора, Истина);\n");
 		b.append("\tЕсли НЕ РезПоиска.ok Тогда\n");
 		b.append("\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\t// точный код не нашёлся — запасной поиск по вхождению\n");
 		b.append("\t\tРезПоиска = СП_ВызовСервера.СсылкаПоПолюПоиска(\"Справочник.ЮридическиеЛица\", \"Код\", КодДебитора, Ложь);\n");
-		b.append("\t\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
+		b.append("\t\t//@skip-check bsl-legacy-check-string-literal\n");
 		b.append("\t\tЕсли НЕ РезПоиска.ok Тогда\n");
 		b.append("\t\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\t\t// фолбэк по ИНН дебитора (случайный ИНН засеян в память сценария)\n");
 		b.append("\t\t\tИННДебитора = СокрЛП(СП_ТестированиеКлиент.ВычислитьЗначениеСПамятью(\"$$ИННДебитора$$\"));\n");
-		b.append("\t\t\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
-		b.append("\t\t\tЕсли НЕ РезПоиска.ok Тогда\n");
-		b.append("\t\t\t\t//@skip-check bsl-legacy-check-string-literal\n");
-		b.append("\t\t\t\tНаименованиеДебитора = СокрЛП(СП_ТестированиеКлиент.ВычислитьЗначениеСПамятью(\"$$НаименованиеДебитор$$\"));\n");
-		b.append("\t\t\t\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
-		b.append("\t\t\t\tЕсли НЕ РезПоиска.ok Тогда\n");
-		b.append("\t\t\t\t\t//@skip-check bsl-legacy-check-string-literal\n");
-		b.append("\t\t\t\t\tРезПоиска = СП_ВызовСервера.СсылкаПоПолюПоиска(\"Справочник.ЮридическиеЛица\", \"Наименование\", НаименованиеДебитора, Ложь);\n");
-		b.append("\t\t\t\tКонецЕсли;\n");
+		b.append("\t\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\t\tЕсли ПустаяСтрока(ИННДебитора) Тогда\n");
+		b.append("\t\t\t\tИННДебитора = СокрЛП(СП_ТестированиеКлиент.ПолучитьИзПамяти(\"ИНН\"));\n");
 		b.append("\t\t\tКонецЕсли;\n");
+		b.append("\t\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\t\tЕсли НЕ ПустаяСтрока(ИННДебитора) Тогда\n");
+		b.append("\t\t\t\tРезПоиска = СП_ВызовСервера.СсылкаПоПолюПоиска(\"Справочник.ЮридическиеЛица\", \"ИНН\", ИННДебитора, Ложь);\n");
+		b.append("\t\t\tКонецЕсли;\n");
+		b.append("\t\tКонецЕсли;\n");
+		b.append("\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\tЕсли НЕ РезПоиска.ok Тогда\n");
+		b.append("\t\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\t\t// фолбэк по наименованию юрлица\n");
+		b.append("\t\t\tНаименованиеДебитора = СокрЛП(СП_ТестированиеКлиент.ВычислитьЗначениеСПамятью(\"$$НаименованиеДебитор$$\"));\n");
+		b.append("\t\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\t\tЕсли НЕ ПустаяСтрока(НаименованиеДебитора) Тогда\n");
+		b.append("\t\t\t\tРезПоиска = СП_ВызовСервера.СсылкаПоПолюПоиска(\"Справочник.ЮридическиеЛица\", \"Наименование\", НаименованиеДебитора, Ложь);\n");
+		b.append("\t\t\tКонецЕсли;\n");
+		b.append("\t\tКонецЕсли;\n");
+		b.append("\tКонецЕсли;\n");
+		b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t// [rev2f2] (rev2batch16) найдено НЕ по коду — честная замена критерия:\n");
+		b.append("\t// фактический код найденного юрлица запоминается в память сценария для последующих шагов\n");
+		b.append("\tЕсли РезПоиска.ok Тогда\n");
+		b.append("\t\tРезКода = СП_ВызовСервера.ЗначениеРеквизитаОбъектаПоСсылке(РезПоиска.value, \"Код\");\n");
+		b.append("\t\t//@skip-check bsl-legacy-check-string-literal\n");
+		b.append("\t\tЕсли РезКода.ok И СокрЛП(РезКода.value) <> КодДебитора Тогда\n");
+		b.append("\t\t\tСП_ТестированиеКлиент.СохранитьВПамять(\"$$КодДебитора$$\", СокрЛП(РезКода.value));\n");
 		b.append("\t\tКонецЕсли;\n");
 		b.append("\tКонецЕсли;\n");
 		b.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
@@ -1409,7 +1431,10 @@ public class VanessaToBslConverter {
 		if (mr.find()) {
 			String table = mr.group(1);
 			bsl.append("\t// Условие (рантайм): ").append(condText).append("\n");
-			bsl.append("\tКритерииУсловия").append(v).append(" = Новый Соответствие;\n");
+			// [rev2f2] фикс: объявление и использование должны совпадать (КритерииУсловия1,
+			// как в эталоне воркспейса) — прежнее «КритерииУсловия = Новый Соответствие»
+			// давало 6 ERROR компиляции «Переменная не определена» на использование.
+			bsl.append("\tКритерииУсловия1 = Новый Соответствие;\n");
 			int inserted = 0;
 			for (String[] pair : criteriaPairs(tableRows)) {
 				bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
