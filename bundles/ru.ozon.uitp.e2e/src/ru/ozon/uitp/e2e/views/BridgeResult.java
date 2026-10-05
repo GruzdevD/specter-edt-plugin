@@ -48,17 +48,25 @@ public final class BridgeResult {
 		public final String status;
 		public final String detail;
 		public final String screenshotBase64;
+		/** [rev2f3] Локатор цели из bridge-result (для целей движка СП_Тестирование —
+		 * имя тест-метода, {@code Тест_<N>_<имя>}). Пустая строка для старых шагов. */
+		public final String locator;
 
 		Step(String id, String action, String status, String detail) {
 			this(id, action, status, detail, "");
 		}
 
 		Step(String id, String action, String status, String detail, String screenshotBase64) {
+			this(id, action, status, detail, screenshotBase64, "");
+		}
+
+		Step(String id, String action, String status, String detail, String screenshotBase64, String locator) {
 			this.id = id == null ? "" : id;
 			this.action = action == null ? "" : action;
 			this.status = status == null ? "" : status;
 			this.detail = detail == null ? "" : detail;
 			this.screenshotBase64 = screenshotBase64 == null ? "" : screenshotBase64;
+			this.locator = locator == null ? "" : locator;
 		}
 
 		public boolean isFailed() {
@@ -208,6 +216,7 @@ public final class BridgeResult {
 		String status = "";
 		String detail = "";
 		String screenshotBase64 = "";
+		String locator = "";
 		p.next(); // {
 		while (true) {
 			p.ws();
@@ -218,7 +227,7 @@ public final class BridgeResult {
 			String key = p.parseString();
 			p.ws();
 			if (!p.peek(':')) {
-				return new Step(id, action, status, detail, screenshotBase64);
+				return new Step(id, action, status, detail, screenshotBase64, locator);
 			}
 			p.next();
 			p.ws();
@@ -238,6 +247,12 @@ public final class BridgeResult {
 				case "screenshotBase64":
 					screenshotBase64 = p.parseString();
 					break;
+				case "locator": // [rev2f3] имя тест-метода цели (дерево «Фича → Сценарий»)
+					locator = p.parseString();
+					break;
+				case "message": // движок СП_Тестирование пишет отказ в "message"
+					detail = p.parseString();
+					break;
 				default:
 					p.skipValue();
 					break;
@@ -247,11 +262,12 @@ public final class BridgeResult {
 				p.next();
 			}
 		}
-		return new Step(id, action, status, detail, screenshotBase64);
+		return new Step(id, action, status, detail, screenshotBase64, locator);
 	}
 
-	/** Минимальный JSON-токенизатор, достаточный для нашего контракта. */
-	private static final class Parser {
+	/** Минимальный JSON-токенизатор, достаточный для нашего контракта.
+	 * Package-private: переиспользуется разбором целей в BridgeScenario [rev2f3]. */
+	static final class Parser {
 		private final String s;
 		private int i;
 

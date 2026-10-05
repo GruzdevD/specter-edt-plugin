@@ -111,6 +111,36 @@ public class TestsTreeStyledLabelProvider extends StyledCellLabelProvider {
 			return;
 		}
 
+		if (element instanceof TestsView.FeatureNode) {
+			// [rev2f3] узел фичи: статус наследуется от сценариев (failed > skipped > passed)
+			TestsView.FeatureNode n = (TestsView.FeatureNode) element;
+			styled.append("📁  ", StyledString.QUALIFIER_STYLER);
+			styled.append(n.moduleName, new Styler() {
+				@Override
+				public void applyStyles(org.eclipse.swt.graphics.TextStyle textStyle) {
+					textStyle.foreground = colorModuleFg;
+					textStyle.font = getBoldFont();
+				}
+			});
+			styled.append("   " + n.steps.size() + " сцен.", StyledString.COUNTER_STYLER);
+
+			boolean failed = n.isFailed();
+			boolean skipped = !failed && n.isSkipped();
+			String badge = failed ? " FAILED " : (skipped ? " SKIPPED " : " PASSED ");
+			Color badgeFg = failed ? colorFailFg : (skipped ? colorDimText : colorPassFg);
+			styled.append(badge, new Styler() {
+				@Override
+				public void applyStyles(org.eclipse.swt.graphics.TextStyle ts) {
+					ts.foreground = badgeFg;
+					ts.font = getBoldFont();
+				}
+			});
+			cell.setText(styled.getString());
+			cell.setStyleRanges(styled.getStyleRanges());
+			super.update(cell);
+			return;
+		}
+
 		if (element instanceof RootResultNode) {
 			RootResultNode n = (RootResultNode) element;
 			BridgeResult r = n.result;

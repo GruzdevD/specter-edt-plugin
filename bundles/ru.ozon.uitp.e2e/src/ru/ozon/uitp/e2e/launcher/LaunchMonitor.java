@@ -50,6 +50,11 @@ public final class LaunchMonitor {
 		return UUID.randomUUID().toString().replace("-", "");
 	}
 
+	/** [rev2f3] Путь командного файла моста в каталоге обмена (для группировки отчёта по фичам). */
+	public static File commandsFile(File outDir) {
+		return new File(outDir, COMMANDS_FILE);
+	}
+
 	public static void writeCommands(File outDir, String content) throws CoreException {
 		File tmp = new File(outDir, COMMANDS_FILE + ".tmp");
 		File target = new File(outDir, COMMANDS_FILE);

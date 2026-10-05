@@ -98,4 +98,95 @@ public final class BridgeScenario {
 		sb.append("]}");
 		return sb.toString();
 	}
+
+	/**
+	 * [rev2f3] Разбирает список целей из тела командного файла
+	 * ({@code {"runId":"...","targets":[{"module","method"},...]}}) — используется
+	 * отчётом для группировки шагов результата по модулю-фиче («Фича → Сценарий»).
+	 *
+	 * @param body JSON-тело bridge-commands.json (может быть null)
+	 * @return список целей; пустой список, если целей в теле нет или разобрать не удалось
+	 */
+	public static List<Target> parseTargetsJson(String body) {
+		List<Target> out = new java.util.ArrayList<>();
+		if (body == null || body.isEmpty()) {
+			return out;
+		}
+		try {
+			BridgeResult.Parser p = new BridgeResult.Parser(body);
+			p.ws();
+			if (!p.peek('{')) {
+				return out;
+			}
+			p.next(); // {
+			while (true) {
+				p.ws();
+				if (p.peek('}')) {
+					p.next();
+					break;
+				}
+				String key = p.parseString();
+				p.ws();
+				if (!p.peek(':')) {
+					return out;
+				}
+				p.next();
+				p.ws();
+				if ("targets".equals(key) && p.peek('[')) {
+					p.next();
+					while (true) {
+						p.ws();
+						if (p.peek(']')) {
+							p.next();
+							break;
+						}
+						String module = "";
+						String method = "";
+						p.next(); // {
+						while (true) {
+							p.ws();
+							if (p.peek('}')) {
+								p.next();
+								break;
+							}
+							String tk = p.parseString();
+							p.ws();
+							if (!p.peek(':')) {
+								break;
+							}
+							p.next();
+							p.ws();
+							if ("module".equals(tk)) {
+								module = p.parseString();
+							} else if ("method".equals(tk)) {
+								method = p.parseString();
+							} else {
+								p.skipValue();
+							}
+							p.ws();
+							if (p.peek(',')) {
+								p.next();
+							}
+						}
+						if (!module.isEmpty() || !method.isEmpty()) {
+							out.add(new Target(module, method));
+						}
+						p.ws();
+						if (p.peek(',')) {
+							p.next();
+						}
+					}
+				} else {
+					p.skipValue();
+				}
+				p.ws();
+				if (p.peek(',')) {
+					p.next();
+				}
+			}
+		} catch (Exception ignored) {
+			// битый/чужой командный файл — группировка просто не применяется
+		}
+		return out;
+	}
 }

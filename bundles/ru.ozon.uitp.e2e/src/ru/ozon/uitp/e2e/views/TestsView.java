@@ -1,7 +1,10 @@
 package ru.ozon.uitp.e2e.views;
 
+import java.io.File;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.eclipse.jface.action.Action;
 import org.eclipse.jface.action.IToolBarManager;
 import org.eclipse.jface.action.Separator;
@@ -228,8 +231,20 @@ public class TestsView extends ViewPart {
 		});
 	}
 
-	private void drawWatermark(GC gc, Rectangle bounds, String title, String subtitle) {
-		if (specterEmblemImage == null || specterEmblemImage.isDisposed()) return;
+	/** Одна строка шага в текстовом протоколе (общая для плоского и группового рендера). */
+	private static void appendStepLine(StringBuilder sb, BridgeResult.Step s) {
+		String stepStatus = s.status != null ? s.status.toUpperCase() : "UNKNOWN";
+		// Step.id — строка (идентификатор шага из bridge-result); %-2d
+		// на строке роняет рендер панели (IllegalFormatConversionException).
+		String title = s.locator != null && !s.locator.isEmpty() ? s.locator : s.action;
+		sb.append(String.format("  %-4s  %-24s [%s]", s.id == null ? "" : s.id, title, stepStatus));
+		if (s.detail != null && !s.detail.isEmpty()) {
+			sb.append("\n       └─ ").append(s.detail);
+		}
+		sb.append('\n');
+	}
+
+	private void drawWatermark(GC gc, Rectangle bounds, String title, String subtitle) {		if (specterEmblemImage == null || specterEmblemImage.isDisposed()) return;
 		try {
 			int imgW = specterEmblemImage.getBounds().width;
 			int imgH = specterEmblemImage.getBounds().height;
@@ -464,15 +479,21 @@ public class TestsView extends ViewPart {
 		sb.append("\nШаги сценария:\n");
 		sb.append("------------------------------------------------------------\n");
 
-		for (BridgeResult.Step s : currentResult.steps) {
-			String stepStatus = s.status != null ? s.status.toUpperCase() : "UNKNOWN";
-			// Step.id — строка (идентификатор шага из bridge-result); %-2d
-			// на строке роняет рендер панели (IllegalFormatConversionException).
-			sb.append(String.format("  %-4s  %-24s [%s]", s.id == null ? "" : s.id, s.action, stepStatus));
-			if (s.detail != null && !s.detail.isEmpty()) {
-				sb.append("\n       └─ ").append(s.detail);
+		// [rev2f3] протокол группируется по фичам, когда цели командного файла
+		// сопоставились с шагами (дерево «Фича → Сценарий»); иначе — плоский список.
+		RootResultNode grouped = new RootResultNode(currentResult);
+		if (!grouped.features.isEmpty()) {
+			for (FeatureNode f : grouped.features) {
+				String fs = f.isFailed() ? "FAILED" : (f.isSkipped() ? "SKIPPED" : "PASSED");
+				sb.append("  Фича: ").append(f.moduleName).append("  [").append(fs).append("]\n");
+				for (StepNode sn : f.steps) {
+					appendStepLine(sb, sn.step);
+				}
 			}
-			sb.append('\n');
+		} else {
+			for (BridgeResult.Step s : currentResult.steps) {
+				appendStepLine(sb, s);
+			}
 		}
 		sb.append("------------------------------------------------------------\n");
 
@@ -548,9 +569,77 @@ public class TestsView extends ViewPart {
 	public static final class RootResultNode {
 		public final BridgeResult result;
 		public final List<StepNode> steps = new ArrayList<>();
+		/** [rev2f3] Группировка целей по модулю-фиче («Фича → Сценарий»). Пустой
+		 * список = группировка недоступна (нет командного файла с целями, цели
+		 * не сопоставились с шагами) — тогда дерево показывает плоский список шагов. */
+		public final List<FeatureNode> features = new ArrayList<>();
+
 		public RootResultNode(BridgeResult result) {
 			this.result = result;
 			for (BridgeResult.Step s : result.steps) steps.add(new StepNode(s));
+			buildFeatures();
+		}
+
+		/** [rev2f3] Группирует шаги по целям командного файла: locator шага = метод
+		 * цели, модуль цели = имя фичи. Порядок фич — порядок целей; статус узла
+		 * фичи наследуется от шагов (failed &gt; skipped &gt; passed). Шаги, чей
+		 * метод не нашёлся в целях (чужой/старый прогон), остаются в плоском списке. */
+		private void buildFeatures() {
+			try {
+				File outDir = ru.ozon.uitp.e2e.launcher.LaunchMonitor.outDir();
+				File commands = ru.ozon.uitp.e2e.launcher.LaunchMonitor.commandsFile(outDir);
+				if (commands == null || !commands.isFile()) {
+					return;
+				}
+				String body = ru.ozon.uitp.e2e.launcher.LaunchMonitor.readFileSafe(commands);
+				List<BridgeScenario.Target> targets = BridgeScenario.parseTargetsJson(body);
+				if (targets.isEmpty()) {
+					return;
+				}
+				// фича (модуль) -> узел; порядок фич — по первому вхождению в целях
+				Map<String, FeatureNode> byModule = new LinkedHashMap<>();
+				Map<String, String> methodToModule = new LinkedHashMap<>();
+				for (BridgeScenario.Target t : targets) {
+					if (!t.method.isEmpty() && !methodToModule.containsKey(t.method)) {
+						methodToModule.put(t.method, t.module);
+					}
+					if (!byModule.containsKey(t.module)) {
+						byModule.put(t.module, new FeatureNode(t.module));
+					}
+				}
+				boolean allMatched = true;
+				for (StepNode sn : steps) {
+					String method = sn.step.locator == null ? "" : sn.step.locator;
+					String module = method.isEmpty() ? null : methodToModule.get(method);
+					FeatureNode fn = module == null ? null : byModule.get(module);
+					if (fn == null) {
+						allMatched = false;
+						break;
+					}
+					fn.steps.add(sn);
+				}
+				if (!allMatched) {
+					return;
+				}
+				features.addAll(byModule.values());
+			} catch (Exception ignored) {
+				features.clear();
+			}
+		}
+	}
+
+	/** [rev2f3] Узел фичи в дереве результатов: модуль = фича, дети — сценарии-методы. */
+	public static final class FeatureNode {
+		public final String moduleName;
+		public final List<StepNode> steps = new ArrayList<>();
+		public FeatureNode(String moduleName) { this.moduleName = moduleName; }
+		public boolean isFailed() {
+			for (StepNode s : steps) if (s.step.isFailed()) return true;
+			return false;
+		}
+		public boolean isSkipped() {
+			for (StepNode s : steps) if (s.step.isSkipped()) return true;
+			return false;
 		}
 	}
 
@@ -581,11 +670,17 @@ public class TestsView extends ViewPart {
 		@Override
 		public Object[] getChildren(Object el) {
 			if (el instanceof RootSetNode) return ((RootSetNode) el).tests.toArray();
-			if (el instanceof RootResultNode) return ((RootResultNode) el).steps.toArray();
+			if (el instanceof RootResultNode) {
+				RootResultNode n = (RootResultNode) el;
+				// [rev2f3] дерево «Фича → Сценарий», фолбэк — плоский список шагов
+				return (n.features.isEmpty() ? n.steps : n.features).toArray();
+			}
+			if (el instanceof FeatureNode) return ((FeatureNode) el).steps.toArray();
 			return new Object[0];
 		}
 		@Override public Object getParent(Object el) { return null; }
 		@Override public boolean hasChildren(Object el) {
+			if (el instanceof FeatureNode) return !((FeatureNode) el).steps.isEmpty();
 			return el instanceof RootSetNode || el instanceof RootResultNode;
 		}
 		@Override public void inputChanged(Viewer v, Object o, Object n) {}
