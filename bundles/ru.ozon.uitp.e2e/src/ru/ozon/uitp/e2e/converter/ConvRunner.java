@@ -18,7 +18,7 @@ import java.util.Set;
  * генератора с плагином (VanessaConversionManager использует тот же
  * VanessaToBslConverter/VanessaFeatureParser) [rev2f1].
  *
- * Usage: ConvRunner &lt;featuresDir&gt; &lt;extensionProjectRoot&gt; [подстрока-фильтр пути фичи] [mode]
+ * Usage: ConvRunner [--strict] &lt;featuresDir&gt; &lt;extensionProjectRoot&gt; [подстрока-фильтр пути фичи] [mode]
  *
  * mode:
  *   scenario (по умолчанию) — схема «1 сценарий = 1 модуль» СП_Тест_&lt;Сценарий&gt;_Клиент;
@@ -35,18 +35,28 @@ public final class ConvRunner {
 	}
 
 	public static void main(String[] args) throws Exception {
-		if (args.length < 2) {
-			System.err.println("Usage: ConvRunner <featuresDir> <extensionProjectRoot> [filter] [scenario|feature]");
+		boolean strict = false;
+		List<String> positional = new ArrayList<>();
+		for (String arg : args) {
+			if ("--strict".equals(arg)) {
+				strict = true;
+			} else {
+				positional.add(arg);
+			}
+		}
+		if (positional.size() < 2) {
+			System.err.println("Usage: ConvRunner [--strict] <featuresDir> <extensionProjectRoot> [filter] [scenario|feature]");
 			System.exit(2);
 		}
-		File featuresDir = new File(args[0]);
-		File projectRoot = new File(args[1]);
-		String filter = args.length > 2 && !args[2].isEmpty() ? args[2] : null;
-		String mode = args.length > 3 ? args[3].toLowerCase() : "scenario";
+		File featuresDir = new File(positional.get(0));
+		File projectRoot = new File(positional.get(1));
+		String filter = positional.size() > 2 && !positional.get(2).isEmpty() ? positional.get(2) : null;
+		String mode = positional.size() > 3 ? positional.get(3).toLowerCase() : "scenario";
 		boolean featureMode = "feature".equals(mode);
 
 		VanessaFeatureParser parser = new VanessaFeatureParser();
 		VanessaToBslConverter converter = new VanessaToBslConverter();
+		converter.setStrict(strict);
 
 		List<File> featureFiles = new ArrayList<>();
 		collectFeatures(featuresDir, featureFiles);
@@ -77,6 +87,7 @@ public final class ConvRunner {
 			throw new IOException("Нет каталога: " + commonModules);
 		}
 
+		VanessaConversionReport total = new VanessaConversionReport();
 		int converted = 0;
 		int failed = 0;
 		if (featureMode) {
@@ -92,12 +103,14 @@ public final class ConvRunner {
 				// [rev2f1] Имя модуля фичи — единая функция конвертера (валидный
 				// идентификатор метаданных, лимит 64).
 				String moduleName = ensureUnique(VanessaToBslConverter.featureModuleName(featureBase), usedModuleNames);
-				usedModuleNames.add(moduleName);				File moduleDir = new File(commonModules, moduleName);
+				usedModuleNames.add(moduleName);
+				File moduleDir = new File(commonModules, moduleName);
 				moduleDir.mkdirs();
 				try {
 					String bsl = converter.generateBslFeatureModuleCode(moduleName, e.getValue());
 					writeFile(new File(moduleDir, "Module.bsl"), bsl);
 					writeFile(new File(moduleDir, moduleName + ".mdo"), converter.generateMdoMetadata(moduleName));
+					total.merge(converter.getLastReport());
 					converted++;
 				} catch (Exception ex) {
 					failed++;
@@ -116,6 +129,7 @@ public final class ConvRunner {
 					String bsl = converter.generateBslModuleCode(scenario);
 					writeFile(new File(moduleDir, "Module.bsl"), bsl);
 					writeFile(new File(moduleDir, moduleName + ".mdo"), converter.generateMdoMetadata(moduleName));
+					total.merge(converter.getLastReport());
 					converted++;
 				} catch (Exception e) {
 					failed++;
@@ -123,11 +137,20 @@ public final class ConvRunner {
 				}
 			}
 		}
-		System.out.println("mode=" + mode
+		String stats = "mode=" + mode
 				+ " features=" + featureFiles.size()
 				+ " scenarios=" + scenarios.size()
-				+ " converted=" + converted + " failed=" + failed);
-		System.exit(failed == 0 ? 0 : 1);
+				+ " converted=" + converted + " failed=" + failed;
+		System.out.println(stats);
+		System.out.println("=== Отчёт конвертера ===");
+		for (String line : total.stdoutLines()) {
+			System.out.println(line);
+		}
+		boolean strictFailed = strict && total.hasStrictViolations();
+		if (strict) {
+			System.out.println(strictFailed ? "STRICT: FAILED" : "STRICT: OK");
+		}
+		System.exit(failed == 0 && !strictFailed ? 0 : 1);
 	}
 
 	private static void collectFeatures(File dir, List<File> out) {

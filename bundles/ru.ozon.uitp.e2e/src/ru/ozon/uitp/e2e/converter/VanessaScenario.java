@@ -2,7 +2,9 @@ package ru.ozon.uitp.e2e.converter;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Модель сценария тестирования Vanessa Automation (.feature).
@@ -19,6 +21,14 @@ public class VanessaScenario {
 	private String targetModuleName;
 	private boolean skipped = false;
 	private String skipReason = "";
+	private Map<String, String> variables = new LinkedHashMap<>();
+	private boolean outline = false;
+	private int outlineBlocks = 0;
+	private int parserDroppedLines = 0;
+	private int contextAfterScenario = 0;
+	private int secondContext = 0;
+	private int variableTables = 0;
+	private int variableDuplicates = 0;
 
 	public VanessaScenario(String featureName, String scenarioName, File sourceFile) {
 		this.featureName = featureName;
@@ -152,5 +162,72 @@ public class VanessaScenario {
 
 	public int getStepCount() {
 		return steps.size();
+	}
+
+	public Map<String, String> getVariables() {
+		return variables;
+	}
+
+	public boolean putVariable(String name, String value) {
+		boolean duplicate = variables.containsKey(name);
+		variables.put(name, value);
+		return duplicate;
+	}
+
+	public boolean isOutline() {
+		return outline;
+	}
+
+	public void setOutline(boolean outline) {
+		this.outline = outline;
+	}
+
+	public int getOutlineBlocks() {
+		return outlineBlocks;
+	}
+
+	public void addOutlineBlock() {
+		this.outline = true;
+		this.outlineBlocks++;
+	}
+
+	public int getParserDroppedLines() {
+		return parserDroppedLines;
+	}
+
+	public void addParserDroppedLine() {
+		this.parserDroppedLines++;
+	}
+
+	public int getContextAfterScenario() {
+		return contextAfterScenario;
+	}
+
+	public void addContextAfterScenario() {
+		this.contextAfterScenario++;
+	}
+
+	public int getSecondContext() {
+		return secondContext;
+	}
+
+	public void addSecondContext() {
+		this.secondContext++;
+	}
+
+	public int getVariableTables() {
+		return variableTables;
+	}
+
+	public void addVariableTable() {
+		this.variableTables++;
+	}
+
+	public int getVariableDuplicates() {
+		return variableDuplicates;
+	}
+
+	public void addVariableDuplicate() {
+		this.variableDuplicates++;
 	}
 }

@@ -2,13 +2,44 @@
 # Copy this template or include it in your 1C project's .gitlab-ci.yml
 
 stages:
+  - convert
   - test
+
+strict-convert:
+  stage: convert
+  image: eclipse-temurin:17-jdk
+  variables:
+    CONVERTER_SRC: "bundles/ru.ozon.uitp.e2e/src/ru/ozon/uitp/e2e/converter"
+    FEATURES_DIR: "features"
+  script:
+    - mkdir -p build/convrunner-classes .ci/convroot/src/CommonModules
+    - >
+      javac -encoding UTF-8 -d build/convrunner-classes
+      tools/convrunner-stub/src/org/osgi/framework/BundleActivator.java
+      tools/convrunner-stub/src/ru/ozon/uitp/e2e/Activator.java
+      $CONVERTER_SRC/VanessaStep.java
+      $CONVERTER_SRC/VanessaScenario.java
+      $CONVERTER_SRC/VanessaFeatureParser.java
+      $CONVERTER_SRC/VanessaConversionReport.java
+      $CONVERTER_SRC/VanessaToBslConverter.java
+      $CONVERTER_SRC/ConvRunner.java
+    - >
+      java -Dfile.encoding=UTF-8 -cp build/convrunner-classes
+      ru.ozon.uitp.e2e.converter.ConvRunner --strict
+      "$FEATURES_DIR" .ci/convroot "" feature
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+    - when: manual
 
 e2e-tests-1c:
   stage: test
   image: python:3.11-slim
   tags:
     - 1c-windows-runner  # Adjust to your Windows / Linux runner tag with 1C Thin Client installed
+  needs:
+    - strict-convert
   variables:
     SPECTER_CLIENT_PATH: "1cv8c"
     SPECTER_IB_CONN: "File=\"/var/lib/1c/infobases/test_ib\""
@@ -26,6 +57,7 @@ e2e-tests-1c:
         --ib-conn "$SPECTER_IB_CONN" \
         --timeout 600 \
         --retry-failed \
+        --strict \
         --report-path junit-report.xml
   artifacts:
     name: "specter-test-reports"

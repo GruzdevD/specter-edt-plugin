@@ -16,16 +16,20 @@ import ru.ozon.uitp.e2e.views.ExtensionTestsView.TestItemNode;
 /**
  * Стилизованный рендерер для дерева ExtensionTestsView:
  * - Модули отрисовываются с выделенным жирным шрифтом и счетчиком тестов
- * - Тесты показывают статус: PASSED (зеленый бейдж), FAILED (красный), RUNNING (фиолетовый с анимацией индикатора), IDLE
+ * - Тесты показывают статус из RunStatus: PASSED (зеленый), FAILED (красный), ABORTED (янтарный),
+ *   SKIPPED/UNKNOWN (серый), RUNNING (фиолетовый), IDLE (без бейджа)
+ * - Маркеры честности: «◎ не сопоставлено» и «≈ ЭМУЛЯЦИЯ»
  * - Описание отображается приглушенным цветом (Secondary text)
  */
 public class ExtensionTreeStyledLabelProvider extends StyledCellLabelProvider {
 
 	private final Color colorPassFg;
 	private final Color colorFailFg;
+	private final Color colorAbortedFg;
 	private final Color colorRunningFg;
 	private final Color colorModuleFg;
 	private final Color colorDimText;
+	private final Color colorEmulationFg;
 	private final Color colorCategoryBg;
 	private final Color colorCategoryFg;
 
@@ -36,9 +40,11 @@ public class ExtensionTreeStyledLabelProvider extends StyledCellLabelProvider {
 
 		colorPassFg = new Color(d, new RGB(5, 150, 105));     // Emerald-600
 		colorFailFg = new Color(d, new RGB(220, 38, 38));     // Red-600
+		colorAbortedFg = new Color(d, new RGB(180, 83, 9));   // Amber-700
 		colorRunningFg = new Color(d, new RGB(99, 102, 241)); // Indigo-500
 		colorModuleFg = new Color(d, new RGB(30, 41, 59));    // Slate-800
 		colorDimText = new Color(d, new RGB(100, 116, 139));  // Slate-500
+		colorEmulationFg = new Color(d, new RGB(146, 64, 14)); // Amber-800
 		colorCategoryBg = new Color(d, new RGB(241, 245, 249)); // Slate-100
 		colorCategoryFg = new Color(d, new RGB(71, 85, 105));   // Slate-600
 	}
@@ -79,28 +85,26 @@ public class ExtensionTreeStyledLabelProvider extends StyledCellLabelProvider {
 				}
 			});
 
-			if ("passed".equals(t.status)) {
-				styled.append("  [✓ PASSED]", new Styler() {
-					@Override
-					public void applyStyles(org.eclipse.swt.graphics.TextStyle ts) {
-						ts.foreground = colorPassFg;
-						ts.font = getBoldFont();
-					}
-				});
-			} else if ("failed".equals(t.status)) {
-				styled.append("  [✗ FAILED]", new Styler() {
-					@Override
-					public void applyStyles(org.eclipse.swt.graphics.TextStyle ts) {
-						ts.foreground = colorFailFg;
-						ts.font = getBoldFont();
-					}
-				});
-			} else if ("running".equals(t.status)) {
+			if (ExtensionTestsView.STATUS_RUNNING.equals(t.status)) {
 				styled.append("  [⟳ ВЫПОЛНЯЕТСЯ...]", new Styler() {
 					@Override
 					public void applyStyles(org.eclipse.swt.graphics.TextStyle ts) {
 						ts.foreground = colorRunningFg;
 						ts.font = getBoldFont();
+					}
+				});
+			} else if (!ExtensionTestsView.STATUS_IDLE.equals(t.status)) {
+				appendStatusBadge(styled, t.status);
+			}
+
+			if (t.unmatched) {
+				styled.append("  [" + RunStatus.UNMATCHED_MARKER + "]", StyledString.DECORATIONS_STYLER);
+			}
+			if (t.emulation) {
+				styled.append("  [" + RunStatus.EMULATION_MARKER + "]", new Styler() {
+					@Override
+					public void applyStyles(org.eclipse.swt.graphics.TextStyle ts) {
+						ts.foreground = colorEmulationFg;
 					}
 				});
 			}
@@ -117,6 +121,27 @@ public class ExtensionTreeStyledLabelProvider extends StyledCellLabelProvider {
 
 		cell.setText(String.valueOf(element));
 		super.update(cell);
+	}
+
+	/** Бейдж статуса из словаря RunStatus: aborted/unknown не рендерятся как PASSED. */
+	private void appendStatusBadge(StyledString styled, String status) {
+		final Color badgeFg;
+		if (RunStatus.isPassed(status)) {
+			badgeFg = colorPassFg;
+		} else if (RunStatus.isFailed(status)) {
+			badgeFg = colorFailFg;
+		} else if (RunStatus.isAborted(status)) {
+			badgeFg = colorAbortedFg;
+		} else {
+			badgeFg = colorDimText;
+		}
+		styled.append("  " + RunStatus.badge(status), new Styler() {
+			@Override
+			public void applyStyles(org.eclipse.swt.graphics.TextStyle ts) {
+				ts.foreground = badgeFg;
+				ts.font = getBoldFont();
+			}
+		});
 	}
 
 	private Font getBoldFont() {
@@ -136,9 +161,11 @@ public class ExtensionTreeStyledLabelProvider extends StyledCellLabelProvider {
 	public void dispose() {
 		if (colorPassFg != null && !colorPassFg.isDisposed()) colorPassFg.dispose();
 		if (colorFailFg != null && !colorFailFg.isDisposed()) colorFailFg.dispose();
+		if (colorAbortedFg != null && !colorAbortedFg.isDisposed()) colorAbortedFg.dispose();
 		if (colorRunningFg != null && !colorRunningFg.isDisposed()) colorRunningFg.dispose();
 		if (colorModuleFg != null && !colorModuleFg.isDisposed()) colorModuleFg.dispose();
 		if (colorDimText != null && !colorDimText.isDisposed()) colorDimText.dispose();
+		if (colorEmulationFg != null && !colorEmulationFg.isDisposed()) colorEmulationFg.dispose();
 		if (colorCategoryBg != null && !colorCategoryBg.isDisposed()) colorCategoryBg.dispose();
 		if (colorCategoryFg != null && !colorCategoryFg.isDisposed()) colorCategoryFg.dispose();
 		if (boldFont != null && !boldFont.isDisposed()) boldFont.dispose();

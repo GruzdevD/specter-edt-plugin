@@ -10,8 +10,9 @@ import java.util.List;
  * <p>Контракт агента (Catalogs/Контрагенты/Forms/ФормаСписка/Module.bsl,
  * {@code ЗаписатьРезультатНаСервере}):
  * <pre>
- * { "runId": "&lt;id&gt;", "status": "passed|failed",
- *   "steps": [ { "id": "c1", "action": "openList", "status": "passed|failed", "detail": "..." } ] }
+ * { "runId": "&lt;id&gt;", "status": "passed|failed|skipped|aborted|unknown",
+ *   "steps": [ { "id": "c1", "action": "openList", "status": "passed|failed|skipped|aborted|unknown",
+ *                "detail": "...", "message": "...", "locator": "...", "module": "..." } ] }
  * </pre>
  * Парсер написан вручную (рекурсивный спуск) намеренно: плагин собирается против
  * локального p2-пула 1С, где нет json-библиотек, а тянуть отдельную зависимость
@@ -19,7 +20,7 @@ import java.util.List;
  */
 public final class BridgeResult {
 
-	/** Статус всего прогона: passed или failed. */
+	/** Статус всего прогона: значение из словаря {@link RunStatus}. */
 	public final String runId;
 	public final String status;
 	public final List<Step> steps;
@@ -37,8 +38,8 @@ public final class BridgeResult {
 	 */
 	public static BridgeResult createErrorResult(String runId, String action, String errorDetail) {
 		List<Step> steps = new ArrayList<>();
-		steps.add(new Step("err-1", action == null || action.isEmpty() ? "Execution" : action, "failed", errorDetail));
-		return new BridgeResult(runId == null ? "error" : runId, "failed", steps, null);
+		steps.add(new Step("err-1", action == null || action.isEmpty() ? "Execution" : action, RunStatus.FAILED, errorDetail));
+		return new BridgeResult(runId == null ? "error" : runId, RunStatus.FAILED, steps, null);
 	}
 
 	/** Один шаг (команда) сценария и его исход. */
@@ -51,6 +52,9 @@ public final class BridgeResult {
 		/** [rev2f3] Локатор цели из bridge-result (для целей движка СП_Тестирование —
 		 * имя тест-метода, {@code Тест_<N>_<имя>}). Пустая строка для старых шагов. */
 		public final String locator;
+		/** Модуль цели шага (расширение контракта): ключ сопоставления
+		 * {@code module + "." + locator}. Пустая строка для старых шагов. */
+		public final String module;
 
 		Step(String id, String action, String status, String detail) {
 			this(id, action, status, detail, "");
@@ -61,24 +65,43 @@ public final class BridgeResult {
 		}
 
 		Step(String id, String action, String status, String detail, String screenshotBase64, String locator) {
+			this(id, action, status, detail, screenshotBase64, locator, "");
+		}
+
+		Step(String id, String action, String status, String detail, String screenshotBase64,
+				String locator, String module) {
 			this.id = id == null ? "" : id;
 			this.action = action == null ? "" : action;
 			this.status = status == null ? "" : status;
 			this.detail = detail == null ? "" : detail;
 			this.screenshotBase64 = screenshotBase64 == null ? "" : screenshotBase64;
 			this.locator = locator == null ? "" : locator;
+			this.module = module == null ? "" : module;
 		}
 
 		public boolean isFailed() {
-			return "failed".equals(status);
+			return RunStatus.isFailed(status);
 		}
 
 		public boolean isSkipped() {
-			return "skipped".equals(status);
+			return RunStatus.isSkipped(status);
 		}
 
 		public boolean isPassed() {
-			return "passed".equals(status);
+			return RunStatus.isPassed(status);
+		}
+
+		public boolean isAborted() {
+			return RunStatus.isAborted(status);
+		}
+
+		public boolean isUnknown() {
+			return RunStatus.isUnknown(status);
+		}
+
+		/** Шаг исполнялся серверной эмуляцией: маркеры {@code [эмуляция} / {@code (эмуляция }. */
+		public boolean isEmulation() {
+			return detail.contains("[эмуляция") || detail.contains("(эмуляция ");
 		}
 	}
 
@@ -113,8 +136,18 @@ public final class BridgeResult {
 		return n;
 	}
 
+	public int abortedCount() {
+		int n = 0;
+		for (Step s : steps) {
+			if (s.isAborted()) {
+				n++;
+			}
+		}
+		return n;
+	}
+
 	public boolean isFailed() {
-		if ("failed".equals(status)) {
+		if (RunStatus.isFailed(status)) {
 			return true;
 		}
 		for (Step s : steps) {
@@ -123,6 +156,23 @@ public final class BridgeResult {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Отображаемый статус прогона: failed &gt; aborted &gt; skipped &gt; passed &gt; unknown.
+	 * PASSED возвращается только когда статус прогона — {@code passed} (whitelist).
+	 */
+	public String effectiveStatus() {
+		if (isFailed()) {
+			return RunStatus.FAILED;
+		}
+		if (RunStatus.isAborted(status) || abortedCount() > 0) {
+			return RunStatus.ABORTED;
+		}
+		if (skippedCount() > 0) {
+			return RunStatus.SKIPPED;
+		}
+		return RunStatus.isPassed(status) ? RunStatus.PASSED : RunStatus.UNKNOWN;
 	}
 
 	@Override
@@ -204,7 +254,7 @@ public final class BridgeResult {
 				}
 			}
 			return new BridgeResult(runId == null ? "" : runId,
-					status == null ? "unknown" : status, steps, source);
+					RunStatus.normalize(status), steps, source);
 		} catch (Exception e) {
 			return null;
 		}
@@ -215,8 +265,10 @@ public final class BridgeResult {
 		String action = "";
 		String status = "";
 		String detail = "";
+		String message = "";
 		String screenshotBase64 = "";
 		String locator = "";
+		String module = "";
 		p.next(); // {
 		while (true) {
 			p.ws();
@@ -227,7 +279,7 @@ public final class BridgeResult {
 			String key = p.parseString();
 			p.ws();
 			if (!p.peek(':')) {
-				return new Step(id, action, status, detail, screenshotBase64, locator);
+				return buildStep(id, action, status, detail, message, screenshotBase64, locator, module);
 			}
 			p.next();
 			p.ws();
@@ -250,8 +302,11 @@ public final class BridgeResult {
 				case "locator": // [rev2f3] имя тест-метода цели (дерево «Фича → Сценарий»)
 					locator = p.parseString();
 					break;
+				case "module": // модуль цели: ключ сопоставления module + "." + locator
+					module = p.parseString();
+					break;
 				case "message": // движок СП_Тестирование пишет отказ в "message"
-					detail = p.parseString();
+					message = p.parseString();
 					break;
 				default:
 					p.skipValue();
@@ -262,7 +317,14 @@ public final class BridgeResult {
 				p.next();
 			}
 		}
-		return new Step(id, action, status, detail, screenshotBase64, locator);
+		return buildStep(id, action, status, detail, message, screenshotBase64, locator, module);
+	}
+
+	/** detail побеждает message независимо от порядка ключей; message — только при пустом detail. */
+	private static Step buildStep(String id, String action, String status, String detail, String message,
+			String screenshotBase64, String locator, String module) {
+		return new Step(id, action, status, detail.isEmpty() ? message : detail,
+				screenshotBase64, locator, module);
 	}
 
 	/** Минимальный JSON-токенизатор, достаточный для нашего контракта.

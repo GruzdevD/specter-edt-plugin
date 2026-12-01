@@ -35,6 +35,9 @@ public class TestsTreeStyledLabelProvider extends StyledCellLabelProvider {
 	private final Color colorFailFg;
 	private final Color colorFailBorder;
 
+	private final Color colorAbortedFg;
+	private final Color colorEmulationFg;
+
 	private final Color colorRunningBg;
 	private final Color colorRunningFg;
 
@@ -54,6 +57,9 @@ public class TestsTreeStyledLabelProvider extends StyledCellLabelProvider {
 		colorFailBg = new Color(d, new RGB(254, 242, 242)); // Red-50
 		colorFailFg = new Color(d, new RGB(185, 28, 28));   // Red-700
 		colorFailBorder = new Color(d, new RGB(254, 202, 202)); // Red-200
+
+		colorAbortedFg = new Color(d, new RGB(180, 83, 9));   // Amber-700
+		colorEmulationFg = new Color(d, new RGB(146, 64, 14)); // Amber-800
 
 		colorRunningBg = new Color(d, new RGB(238, 242, 255)); // Indigo-50
 		colorRunningFg = new Color(d, new RGB(67, 56, 202));   // Indigo-700
@@ -112,7 +118,7 @@ public class TestsTreeStyledLabelProvider extends StyledCellLabelProvider {
 		}
 
 		if (element instanceof TestsView.FeatureNode) {
-			// [rev2f3] узел фичи: статус наследуется от сценариев (failed > skipped > passed)
+			// [rev2f3] узел фичи: статус наследуется от сценариев (failed > aborted > skipped > passed)
 			TestsView.FeatureNode n = (TestsView.FeatureNode) element;
 			styled.append("📁  ", StyledString.QUALIFIER_STYLER);
 			styled.append(n.moduleName, new Styler() {
@@ -124,10 +130,9 @@ public class TestsTreeStyledLabelProvider extends StyledCellLabelProvider {
 			});
 			styled.append("   " + n.steps.size() + " сцен.", StyledString.COUNTER_STYLER);
 
-			boolean failed = n.isFailed();
-			boolean skipped = !failed && n.isSkipped();
-			String badge = failed ? " FAILED " : (skipped ? " SKIPPED " : " PASSED ");
-			Color badgeFg = failed ? colorFailFg : (skipped ? colorDimText : colorPassFg);
+			String status = n.effectiveStatus();
+			String badge = " " + RunStatus.label(status) + " ";
+			Color badgeFg = statusFg(status);
 			styled.append(badge, new Styler() {
 				@Override
 				public void applyStyles(org.eclipse.swt.graphics.TextStyle ts) {
@@ -144,19 +149,17 @@ public class TestsTreeStyledLabelProvider extends StyledCellLabelProvider {
 		if (element instanceof RootResultNode) {
 			RootResultNode n = (RootResultNode) element;
 			BridgeResult r = n.result;
-			boolean failed = r.isFailed();
-			boolean skipped = r.skippedCount() > 0 && !failed;
 
 			styled.append("📊  ", StyledString.QUALIFIER_STYLER);
 			styled.append("Прогон " + r.runId + "  ", StyledString.QUALIFIER_STYLER);
 
-			String statusText = failed ? " FAILED " : (skipped ? " SKIPPED " : " PASSED ");
-			Color statusFg = failed ? colorFailFg : (skipped ? colorDimText : colorPassFg);
+			String statusText = " " + RunStatus.label(r.effectiveStatus()) + " ";
+			Color runStatusFg = statusFg(r.effectiveStatus());
 
 			styled.append(statusText, new Styler() {
 				@Override
 				public void applyStyles(org.eclipse.swt.graphics.TextStyle ts) {
-					ts.foreground = statusFg;
+					ts.foreground = runStatusFg;
 					ts.font = getBoldFont();
 				}
 			});
@@ -171,8 +174,6 @@ public class TestsTreeStyledLabelProvider extends StyledCellLabelProvider {
 		if (element instanceof StepNode) {
 			StepNode n = (StepNode) element;
 			BridgeResult.Step s = n.step;
-			boolean failed = s.isFailed();
-			boolean skipped = s.isSkipped();
 
 			// Step.id — строка; %-2d на строке роняет рендер (IllegalFormatConversionException).
 			styled.append("#" + (s.id == null ? "" : s.id) + " ", StyledString.QUALIFIER_STYLER);
@@ -183,16 +184,26 @@ public class TestsTreeStyledLabelProvider extends StyledCellLabelProvider {
 				}
 			});
 
-			String badge = failed ? "[✗ FAILED]" : (skipped ? "[⏸ SKIPPED]" : "[✓ PASSED]");
-			Color badgeFg = failed ? colorFailFg : (skipped ? colorDimText : colorPassFg);
-
-			styled.append(badge, new Styler() {
+			Color badgeFg = statusFg(s.status);
+			styled.append(RunStatus.badge(s.status), new Styler() {
 				@Override
 				public void applyStyles(org.eclipse.swt.graphics.TextStyle ts) {
 					ts.foreground = badgeFg;
 					ts.font = getBoldFont();
 				}
 			});
+
+			if (s.isEmulation()) {
+				styled.append("  [" + RunStatus.EMULATION_MARKER + "]", new Styler() {
+					@Override
+					public void applyStyles(org.eclipse.swt.graphics.TextStyle ts) {
+						ts.foreground = colorEmulationFg;
+					}
+				});
+			}
+			if (n.unmatched) {
+				styled.append("  [" + RunStatus.UNMATCHED_MARKER + "]", StyledString.DECORATIONS_STYLER);
+			}
 
 			if (s.detail != null && !s.detail.isEmpty()) {
 				styled.append(" — " + s.detail, StyledString.DECORATIONS_STYLER);
@@ -206,6 +217,13 @@ public class TestsTreeStyledLabelProvider extends StyledCellLabelProvider {
 
 		cell.setText(String.valueOf(element));
 		super.update(cell);
+	}
+
+	private Color statusFg(String status) {
+		if (RunStatus.isPassed(status)) return colorPassFg;
+		if (RunStatus.isFailed(status)) return colorFailFg;
+		if (RunStatus.isAborted(status)) return colorAbortedFg;
+		return colorDimText;
 	}
 
 	private Font boldFont;
@@ -231,6 +249,9 @@ public class TestsTreeStyledLabelProvider extends StyledCellLabelProvider {
 		if (colorFailBg != null && !colorFailBg.isDisposed()) colorFailBg.dispose();
 		if (colorFailFg != null && !colorFailFg.isDisposed()) colorFailFg.dispose();
 		if (colorFailBorder != null && !colorFailBorder.isDisposed()) colorFailBorder.dispose();
+
+		if (colorAbortedFg != null && !colorAbortedFg.isDisposed()) colorAbortedFg.dispose();
+		if (colorEmulationFg != null && !colorEmulationFg.isDisposed()) colorEmulationFg.dispose();
 
 		if (colorRunningBg != null && !colorRunningBg.isDisposed()) colorRunningBg.dispose();
 		if (colorRunningFg != null && !colorRunningFg.isDisposed()) colorRunningFg.dispose();

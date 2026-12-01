@@ -40,7 +40,12 @@ public class VanessaStep {
 		ELSE_IF,
 		ELSE,
 		END_IF,
-		WHILE
+		WHILE,
+		END_WHILE,
+		TRY,
+		EXCEPT,
+		END_TRY,
+		DO_N_TIMES
 	}
 
 	private StepType type;

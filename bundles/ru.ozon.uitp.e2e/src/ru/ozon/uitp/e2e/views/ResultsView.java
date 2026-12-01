@@ -59,10 +59,16 @@ public class ResultsView extends ViewPart {
 
 		StringBuilder sb = new StringBuilder();
 		sb.append("Прогон моста: ").append(r.runId).append('\n');
-		sb.append("Статус: ").append(statusText(r.status));
+		if (BridgeResultStore.get().isShowingLatestByTime()) {
+			sb.append("Примечание: запрошенный прогон не найден — показан последний по времени.\n");
+		}
+		sb.append("Статус: ").append(RunStatus.label(r.effectiveStatus()));
 		sb.append("   (passed ").append(r.passedCount()).append(" / failed ").append(r.failedCount());
 		if (r.skippedCount() > 0) {
 			sb.append(" / skipped ").append(r.skippedCount());
+		}
+		if (r.abortedCount() > 0) {
+			sb.append(" / aborted ").append(r.abortedCount());
 		}
 		sb.append(')');
 		if (r.source != null) {
@@ -71,7 +77,7 @@ public class ResultsView extends ViewPart {
 		sb.append("\n\nШаги:\n");
 		for (BridgeResult.Step s : r.steps) {
 			sb.append("  #").append(s.id).append("  ").append(s.action)
-					.append("  —  ").append(statusText(s.status));
+					.append("  —  ").append(RunStatus.label(s.status));
 			if (!s.detail.isEmpty()) {
 				sb.append("\n      ").append(s.detail);
 			}
@@ -83,47 +89,39 @@ public class ResultsView extends ViewPart {
 
 		Color green = text.getDisplay().getSystemColor(SWT.COLOR_DARK_GREEN);
 		Color red = text.getDisplay().getSystemColor(SWT.COLOR_RED);
+		Color orange = text.getDisplay().getSystemColor(SWT.COLOR_DARK_YELLOW);
 		Color gray = text.getDisplay().getSystemColor(SWT.COLOR_DARK_GRAY);
+
+		String[] labels = {
+				RunStatus.label(RunStatus.ABORTED),
+				RunStatus.label(RunStatus.FAILED),
+				RunStatus.label(RunStatus.PASSED),
+				RunStatus.label(RunStatus.SKIPPED),
+				RunStatus.label(RunStatus.UNKNOWN)
+		};
+		Color[] colors = { orange, red, green, gray, gray };
 
 		String[] lines = fullText.split("\n", -1);
 		List<StyleRange> ranges = new ArrayList<>();
 		int lineStart = 0;
 
 		for (String line : lines) {
-			int statusIdx = line.indexOf("FAILED");
-			Color col = red;
-			int len = 6;
-			if (statusIdx < 0) {
-				statusIdx = line.indexOf("PASSED");
-				if (statusIdx >= 0) {
-					col = green;
-					len = 6;
-				} else {
-					statusIdx = line.indexOf("SKIPPED");
-					if (statusIdx >= 0) {
-						col = gray;
-						len = 7;
-					}
+			for (int i = 0; i < labels.length; i++) {
+				int statusIdx = line.indexOf(labels[i]);
+				if (statusIdx < 0) {
+					continue;
 				}
-			}
-			if (statusIdx >= 0) {
 				StyleRange sr = new StyleRange();
 				sr.start = lineStart + statusIdx; // Точное смещение слова статуса
-				sr.length = len;
-				sr.foreground = col;
+				sr.length = labels[i].length();
+				sr.foreground = colors[i];
 				sr.fontStyle = SWT.BOLD;
 				ranges.add(sr);
+				break;
 			}
 			lineStart += line.length() + 1;
 		}
 
 		text.setStyleRanges(ranges.toArray(new StyleRange[0]));
-	}
-
-	private String statusText(String status) {
-		if ("passed".equals(status)) return "PASSED";
-		if ("failed".equals(status)) return "FAILED";
-		if ("skipped".equals(status)) return "SKIPPED";
-		return String.valueOf(status);
 	}
 }

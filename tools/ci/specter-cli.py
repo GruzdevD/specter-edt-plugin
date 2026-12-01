@@ -86,7 +86,51 @@ def parse_args():
         action="store_true",
         help="Smart Retry mode: if .specter_failed_tests.json exists, execute only previously failed tests",
     )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Strict gate: any skipped test/step (disabled test, converter SKIPPED, stub) makes exit code non-zero",
+    )
+    parser.add_argument(
+        "--platform-path",
+        default="",
+        help="Platform executable path written to bridge-config.json (defaults to --client-path)",
+    )
+    parser.add_argument(
+        "--bridge-port",
+        type=int,
+        default=4811,
+        help="TestClient port written to bridge-config.json",
+    )
+    parser.add_argument(
+        "--bridge-ws-url",
+        default="",
+        help="TestClient WS URL written to bridge-config.json",
+    )
+    parser.add_argument(
+        "--features-dir",
+        default="",
+        help="Vanessa features directory written to bridge-config.json",
+    )
+    parser.add_argument(
+        "--kill-script",
+        default="",
+        help="Kill script path written to bridge-config.json",
+    )
     return parser.parse_args()
+
+
+def bridge_config_payload(args) -> dict:
+    """Builds the bridge-config.json contract payload for the 1C side."""
+    return {
+        "platformPath": args.platform_path or args.client_path,
+        "port": args.bridge_port,
+        "wsUrl": args.bridge_ws_url,
+        "user": args.user,
+        "password": args.password,
+        "featuresDir": args.features_dir,
+        "killScript": args.kill_script,
+    }
 
 
 def atomic_write_json(file_path: Path, data: dict):
@@ -141,7 +185,7 @@ def build_1c_command(client_path, ib_conn, out_dir_str, user="", password=""):
     return cmd
 
 
-def run_worker(worker_id: int, module_name: str, test_name: str, client_path: str, ib_conn: str, timeout: int, user: str, password: str):
+def run_worker(worker_id: int, module_name: str, test_name: str, client_path: str, ib_conn: str, timeout: int, user: str, password: str, bridge_config: dict):
     """
     Executes a single test module/case in an isolated temporary directory.
     Returns a dict with execution results, steps, status, duration, and worker info.
@@ -154,6 +198,7 @@ def run_worker(worker_id: int, module_name: str, test_name: str, client_path: st
     temp_path = Path(temp_dir.name).resolve()
 
     commands_file = temp_path / "bridge-commands.json"
+    config_file = temp_path / "bridge-config.json"
     result_file = temp_path / f"bridge-result-{run_id}.json"
 
     print(f"[Worker {worker_id}] Starting module '{module_name or 'ALL'}' (test: {test_name or 'ALL'}, runId: {run_id[:8]}...) in {temp_path.name}")
@@ -167,6 +212,7 @@ def run_worker(worker_id: int, module_name: str, test_name: str, client_path: st
     }
 
     try:
+        atomic_write_json(config_file, bridge_config)
         atomic_write_json(commands_file, command_payload)
 
         cmd = build_1c_command(
@@ -271,76 +317,89 @@ def run_worker(worker_id: int, module_name: str, test_name: str, client_path: st
         }
     finally:
         try:
+            if config_file.exists():
+                config_file.unlink()
+        except OSError:
+            pass
+        try:
             temp_dir.cleanup()
         except Exception:
             pass
 
 
-def generate_consolidated_junit(results: list, report_path: Path):
-    """Generates a consolidated JUnit XML report from all worker results."""
-    total_tests = 0
-    total_failures = 0
-    total_errors = 0
-    total_time = 0.0
+def status_bucket(status) -> str:
+    st = str(status or "").lower()
+    if st in ("failed", "failure"):
+        return "failed"
+    if st in ("error", "aborted", "timeout"):
+        return "error"
+    if st == "skipped":
+        return "skipped"
+    if st == "passed":
+        return "passed"
+    return "unknown"
 
+
+def count_results(results: list) -> tuple:
+    """Returns (tests, failures, errors, skipped) counters."""
+    tests = failures = errors = skipped = 0
     for res in results:
-        total_time += res.get("duration", 0.0)
         steps = res.get("steps", [])
         if not steps:
-            total_tests += 1
-            if res.get("status") != "passed":
-                total_failures += 1
+            tests += 1
+            bucket = status_bucket(res.get("status"))
+            if bucket == "failed":
+                failures += 1
+            elif bucket == "error":
+                errors += 1
+            elif bucket == "skipped":
+                skipped += 1
+            elif bucket != "passed":
+                failures += 1
         else:
             for s in steps:
-                total_tests += 1
-                st = str(s.get("status", "")).lower()
-                if st in ("failed", "failure"):
-                    total_failures += 1
-                elif st in ("error", "aborted", "timeout"):
-                    total_errors += 1
+                tests += 1
+                bucket = status_bucket(s.get("status"))
+                if bucket == "failed":
+                    failures += 1
+                elif bucket == "error":
+                    errors += 1
+                elif bucket == "skipped":
+                    skipped += 1
+                elif bucket != "passed":
+                    failures += 1
+    return tests, failures, errors, skipped
+
+
+def generate_consolidated_junit(results: list, report_path: Path):
+    """Generates a consolidated JUnit XML report from all worker results."""
+    total_time = sum(res.get("duration", 0.0) for res in results)
+    total_tests, total_failures, total_errors, total_skipped = count_results(results)
 
     testsuites = ET.Element("testsuites", {
         "name": "Specter Parallel Smart Retry 1C UI Tests",
         "tests": str(total_tests),
         "failures": str(total_failures),
         "errors": str(total_errors),
+        "skipped": str(total_skipped),
         "time": f"{total_time:.3f}",
     })
 
     modules_map = {}
     for res in results:
         mod = res.get("module", "DefaultSuite")
-        if mod not in modules_map:
-            modules_map[mod] = []
-        modules_map[mod].append(res)
+        modules_map.setdefault(mod, []).append(res)
 
     for mod_name, mod_results in modules_map.items():
-        mod_tests = 0
-        mod_failures = 0
-        mod_errors = 0
-        mod_time = 0.0
-
-        for r in mod_results:
-            mod_time += r.get("duration", 0.0)
-            steps = r.get("steps", [])
-            if not steps:
-                mod_tests += 1
-                if r.get("status") != "passed":
-                    mod_failures += 1
-            else:
-                for s in steps:
-                    mod_tests += 1
-                    st = str(s.get("status", "")).lower()
-                    if st in ("failed", "failure"):
-                        mod_failures += 1
-                    elif st in ("error", "aborted", "timeout"):
-                        mod_errors += 1
+        mod_time = sum(r.get("duration", 0.0) for r in mod_results)
+        mod_tests, mod_failures, mod_errors, mod_skipped = count_results(mod_results)
 
         testsuite = ET.SubElement(testsuites, "testsuite", {
             "name": mod_name,
             "tests": str(mod_tests),
             "failures": str(mod_failures),
             "errors": str(mod_errors),
+            "skipped": str(mod_skipped),
             "time": f"{mod_time:.3f}",
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
         })
@@ -354,17 +413,28 @@ def generate_consolidated_junit(results: list, report_path: Path):
                     "classname": f"1C.{mod_name}",
                     "time": f"{r.get('duration', 0.0):.3f}",
                 })
-                if r.get("status") != "passed":
-                    err_msg = r.get("error") or f"Execution status: {r.get('status')}"
+                bucket = status_bucket(r.get("status"))
+                err_msg = r.get("error") or f"Execution status: {r.get('status')}"
+                if bucket == "skipped":
+                    skip_el = ET.SubElement(testcase, "skipped", {"message": err_msg})
+                    skip_el.text = err_msg
+                elif bucket in ("failed", "unknown"):
                     fail_el = ET.SubElement(testcase, "failure", {
                         "message": err_msg,
                         "type": "SpecterExecutionFailure",
                     })
                     fail_el.text = err_msg
+                elif bucket == "error":
+                    err_el = ET.SubElement(testcase, "error", {
+                        "message": err_msg,
+                        "type": "ExecutionError",
+                    })
+                    err_el.text = err_msg
             else:
                 for idx, s in enumerate(steps, 1):
                     action = s.get("action", f"step_{idx}")
                     locator = s.get("locator", "")
+                    step_module = s.get("module") or mod_name
                     tc_name = locator if locator else (f"{action} [{s.get('id', idx)}]" if s.get("id") else action)
                     st = str(s.get("status", "")).lower()
                     detail = s.get("detail") or s.get("message") or s.get("error") or ""
@@ -372,27 +442,34 @@ def generate_consolidated_junit(results: list, report_path: Path):
 
                     testcase = ET.SubElement(testsuite, "testcase", {
                         "name": tc_name,
-                        "classname": f"1C.{mod_name}",
+                        "classname": f"1C.{step_module}",
                         "time": f"{step_time:.3f}",
                     })
 
-                    if st in ("failed", "failure"):
+                    bucket = status_bucket(st)
+                    if bucket == "failed":
                         fail_el = ET.SubElement(testcase, "failure", {
                             "message": detail or "Step failed",
                             "type": "AssertionFailure",
                         })
-                        fail_el.text = f"Module: {mod_name}\nAction: {action}\nLocator: {locator}\nDetails:\n{detail}"
-                    elif st in ("error", "aborted", "timeout"):
+                        fail_el.text = f"Module: {step_module}\nAction: {action}\nLocator: {locator}\nDetails:\n{detail}"
+                    elif bucket == "error":
                         err_el = ET.SubElement(testcase, "error", {
                             "message": detail or f"Execution error ({st})",
                             "type": "ExecutionError",
                         })
-                        err_el.text = f"Module: {mod_name}\nAction: {action}\nLocator: {locator}\nStatus: {st}\nDetails:\n{detail}"
-                    elif st == "skipped":
+                        err_el.text = f"Module: {step_module}\nAction: {action}\nLocator: {locator}\nStatus: {st}\nDetails:\n{detail}"
+                    elif bucket == "skipped":
                         skip_el = ET.SubElement(testcase, "skipped", {
                             "message": detail or "Test skipped",
                         })
                         skip_el.text = detail
+                    elif bucket == "unknown":
+                        fail_el = ET.SubElement(testcase, "failure", {
+                            "message": detail or f"Non-PASSED status: {st}",
+                            "type": "SpecterExecutionFailure",
+                        })
+                        fail_el.text = f"Module: {step_module}\nAction: {action}\nLocator: {locator}\nStatus: {st}\nDetails:\n{detail}"
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
     tree = ET.ElementTree(testsuites)
@@ -457,6 +534,7 @@ def main():
 
     results = []
     max_workers = max(1, min(args.workers, len(tasks)))
+    bridge_config = bridge_config_payload(args)
 
     start_time = time.time()
 
@@ -473,6 +551,7 @@ def main():
                 timeout=args.timeout,
                 user=args.user,
                 password=args.password,
+                bridge_config=bridge_config,
             )
             future_to_task[future] = (idx, mod_name, test_name)
 
@@ -504,12 +583,23 @@ def main():
     failed_runs = 0
     total_steps_passed = 0
     total_steps_failed = 0
+    skipped_total = 0
+    skipped_sources = {"S1 disabled": 0, "S2 converter": 0, "S3 stub": 0}
+    skipped_report = []
+
+    def classify_skipped(text: str) -> str:
+        value = text or ""
+        if "SKIPPED: STUB:" in value:
+            return "S3 stub"
+        if "SKIPPED:" in value:
+            return "S2 converter"
+        return "S1 disabled"
 
     for r in results:
         st = r.get("status", "").lower()
-        has_failure = (st != "passed")
+        has_failure = st not in ("passed", "skipped")
         steps = r.get("steps", [])
-        
+
         if steps:
             for s in steps:
                 sst = str(s.get("status", "")).lower()
@@ -518,8 +608,21 @@ def main():
                 elif sst in ("failed", "failure", "error", "aborted", "timeout"):
                     total_steps_failed += 1
                     has_failure = True
+                elif sst == "skipped":
+                    skipped_total += 1
+                    source = classify_skipped(s.get("detail") or s.get("message") or s.get("error"))
+                    skipped_sources[source] += 1
+                    skipped_report.append(
+                        f"{source}: module={s.get('module') or r.get('module', '')}, "
+                        f"step={s.get('locator') or s.get('action') or s.get('id', '')}"
+                    )
         else:
-            if has_failure:
+            if st == "skipped":
+                skipped_total += 1
+                source = classify_skipped(r.get("error") or r.get("message"))
+                skipped_sources[source] += 1
+                skipped_report.append(f"{source}: module={r.get('module', '')}, test={r.get('test', '')}")
+            elif has_failure:
                 total_steps_failed += 1
 
         if has_failure:
@@ -549,10 +652,19 @@ def main():
     print(f"Failed Tasks:    {failed_runs}")
     print(f"Steps Passed:    {total_steps_passed}")
     print(f"Steps Failed:    {total_steps_failed}")
+    print(f"Skipped Total:   {skipped_total}")
+    print(f"Skipped Sources: S1 disabled={skipped_sources['S1 disabled']}, "
+          f"S2 converter={skipped_sources['S2 converter']}, S3 stub={skipped_sources['S3 stub']}")
+    for line in skipped_report:
+        print(f"  [Skipped] {line}")
     print(f"JUnit Report:    {report_path}")
     print("========================================")
 
-    return 0 if failed_runs == 0 and total_steps_failed == 0 else 1
+    strict_failed = args.strict and skipped_total > 0
+    if args.strict:
+        print(f"STRICT: {'FAILED' if strict_failed else 'OK'} (skipped_total={skipped_total})")
+
+    return 0 if failed_runs == 0 and total_steps_failed == 0 and not strict_failed else 1
 
 
 if __name__ == "__main__":

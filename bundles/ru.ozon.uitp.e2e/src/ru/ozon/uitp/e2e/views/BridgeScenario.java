@@ -100,6 +100,52 @@ public final class BridgeScenario {
 	}
 
 	/**
+	 * Разбирает runId запрошенного прогона из тела командного файла
+	 * ({@code {"runId":"...", ...}}) — используется стором результатов, чтобы
+	 * показать результат именно запрошенного прогона.
+	 *
+	 * @param body JSON-тело bridge-commands.json (может быть null)
+	 * @return runId или {@code null}, если ключа нет или тело не разобрано
+	 */
+	public static String parseRunId(String body) {
+		if (body == null || body.isEmpty()) {
+			return null;
+		}
+		try {
+			BridgeResult.Parser p = new BridgeResult.Parser(body);
+			p.ws();
+			if (!p.peek('{')) {
+				return null;
+			}
+			p.next(); // {
+			while (true) {
+				p.ws();
+				if (p.peek('}')) {
+					return null;
+				}
+				String key = p.parseString();
+				p.ws();
+				if (!p.peek(':')) {
+					return null;
+				}
+				p.next();
+				p.ws();
+				if ("runId".equals(key)) {
+					return p.parseString();
+				}
+				p.skipValue();
+				p.ws();
+				if (p.peek(',')) {
+					p.next();
+				}
+			}
+		} catch (Exception ignored) {
+			// битый/чужой командный файл — считаем, что запрошенный runId неизвестен
+		}
+		return null;
+	}
+
+	/**
 	 * [rev2f3] Разбирает список целей из тела командного файла
 	 * ({@code {"runId":"...","targets":[{"module","method"},...]}}) — используется
 	 * отчётом для группировки шагов результата по модулю-фиче («Фича → Сценарий»).

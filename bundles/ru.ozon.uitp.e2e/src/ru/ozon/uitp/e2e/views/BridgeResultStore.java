@@ -22,9 +22,14 @@ public final class BridgeResultStore {
 		void resultUpdated(BridgeResult result);
 	}
 
+	private static final String RESULT_PREFIX = "bridge-result-";
+	private static final String RESULT_SUFFIX = ".json";
+
 	private static final BridgeResultStore INSTANCE = new BridgeResultStore();
 	private final List<Listener> listeners = new ArrayList<>();
 	private volatile BridgeResult current;
+	private volatile String requestedRunId;
+	private volatile boolean latestByTime;
 
 	private BridgeResultStore() {
 	}
@@ -37,8 +42,23 @@ public final class BridgeResultStore {
 		return current;
 	}
 
+	/** runId последнего запрошенного прогона (из bridge-commands.json); {@code null}, если неизвестен. */
+	public String requestedRunId() {
+		return requestedRunId;
+	}
+
+	/** {@code true}, если показан последний по времени результат вместо запрошенного прогона. */
+	public boolean isShowingLatestByTime() {
+		return latestByTime;
+	}
+
 	public void set(BridgeResult result) {
+		set(result, false);
+	}
+
+	private void set(BridgeResult result, boolean showingLatestByTime) {
 		this.current = result;
+		this.latestByTime = showingLatestByTime;
 		List<Listener> copy;
 		synchronized (listeners) {
 			copy = new ArrayList<>(listeners);
@@ -111,25 +131,51 @@ public final class BridgeResultStore {
 			if (outDir == null || !outDir.isDirectory()) {
 				return null;
 			}
-			File[] files = outDir.listFiles((dir, name) ->
-					name.startsWith("bridge-result-") && name.endsWith(".json"));
-			if (files == null || files.length == 0) {
-				return null;
-			}
-			File latest = files[0];
-			for (File f : files) {
-				if (f.lastModified() > latest.lastModified()) {
-					latest = f;
+			String requested = readRequestedRunId(outDir);
+			this.requestedRunId = requested;
+			File target = null;
+			if (requested != null && !requested.isEmpty()) {
+				File expected = new File(outDir, RESULT_PREFIX + requested + RESULT_SUFFIX);
+				if (expected.isFile()) {
+					target = expected;
 				}
 			}
-			String body = LaunchMonitor.readFileSafe(latest);
-			BridgeResult r = BridgeResult.parse(body, latest);
+			boolean showingLatestByTime = true;
+			if (target != null) {
+				showingLatestByTime = false;
+			} else {
+				File[] files = outDir.listFiles((dir, name) ->
+						name.startsWith(RESULT_PREFIX) && name.endsWith(RESULT_SUFFIX));
+				if (files == null || files.length == 0) {
+					return null;
+				}
+				target = files[0];
+				for (File f : files) {
+					if (f.lastModified() > target.lastModified()) {
+						target = f;
+					}
+				}
+			}
+			String body = LaunchMonitor.readFileSafe(target);
+			BridgeResult r = BridgeResult.parse(body, target);
 			if (r != null) {
-				set(r);
+				if (requested != null && requested.equals(r.runId)) {
+					showingLatestByTime = false;
+				}
+				set(r, showingLatestByTime);
 			}
 			return r;
 		} catch (CoreException e) {
 			return null;
 		}
+	}
+
+	/** runId запрошенного прогона из bridge-commands.json; {@code null}, если файла нет/он битый. */
+	private static String readRequestedRunId(File outDir) {
+		File commands = LaunchMonitor.commandsFile(outDir);
+		if (commands == null || !commands.isFile()) {
+			return null;
+		}
+		return BridgeScenario.parseRunId(LaunchMonitor.readFileSafe(commands));
 	}
 }

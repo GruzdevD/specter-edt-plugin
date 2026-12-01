@@ -7,7 +7,9 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -19,8 +21,20 @@ public class VanessaFeatureParser {
 
 	private static final Pattern FEATURE_PATTERN = Pattern.compile("^\\s*(?:Функционал|Функция|Свойство|Feature)\\s*:\\s*(.*)$", Pattern.CASE_INSENSITIVE);
 	private static final Pattern SCENARIO_PATTERN = Pattern.compile("^\\s*(?:Сценарий|Структура сценария|Scenario|Scenario Outline)\\s*:\\s*(.*)$", Pattern.CASE_INSENSITIVE);
+	private static final Pattern OUTLINE_PATTERN = Pattern.compile("^\\s*(?:Структура сценария|Scenario Outline)\\s*:", Pattern.CASE_INSENSITIVE);
+	private static final Pattern CONTEXT_PATTERN = Pattern.compile("^\\s*(?:Контекст|Background)\\s*:\\s*(.*)$", Pattern.CASE_INSENSITIVE);
+	private static final Pattern VARIABLES_PATTERN = Pattern.compile("^\\s*Переменные\\s*:\\s*(.*)$", Pattern.CASE_INSENSITIVE);
+	private static final Pattern EXAMPLES_PATTERN = Pattern.compile("^\\s*(?:Примеры|Examples)\\s*:.*$", Pattern.CASE_INSENSITIVE);
+	private static final Pattern VARIABLE_LINE_PATTERN = Pattern.compile("^\\s*([\\p{L}_][\\p{L}0-9_]*)\\s*=\\s*(.*)$");
+	private static final Pattern DO_N_TIMES_PATTERN = Pattern.compile("(?ui)^(?:я\\s+)?делаю\\s+.+?\\s+раз(?:а)?\\b.*$");
 	private static final Pattern TAG_PATTERN = Pattern.compile("@([\\w\\-]+)");
 	private static final Pattern STEP_PATTERN = Pattern.compile("^\\s*(Дано|Когда|Тогда|И|Но|Given|When|Then|And|But)\\s+(.*)$", Pattern.CASE_INSENSITIVE);
+
+	private static final int MODE_NORMAL = 0;
+	private static final int MODE_CONTEXT = 1;
+	private static final int MODE_VARIABLES = 2;
+	private static final int MODE_EXAMPLES = 3;
+	private static final int MODE_CONTEXT_IGNORED = 4;
 
 	// Состояние сборки docstring-блока («"""bsl … """»). Поля, а не локальные переменные:
 	// прикрепление накопленного кода к созданному шагу (attachPendingDocstring) вызывается
@@ -51,6 +65,17 @@ public class VanessaFeatureParser {
 		docstringPending = false;
 		currentSection = null;
 
+		List<VanessaStep> contextSteps = new ArrayList<>();
+		boolean contextSeen = false;
+		Map<String, String> fileVariables = new LinkedHashMap<>();
+		int mode = MODE_NORMAL;
+		int fileContextAfter = 0;
+		int fileSecondContext = 0;
+		int fileVariableTables = 0;
+		int fileVariableDuplicates = 0;
+		int fileOutlineBlocks = 0;
+		int droppedBeforeScenario = 0;
+
 		try (BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
 			String line;
 			int lineNum = 0;
@@ -59,65 +84,181 @@ public class VanessaFeatureParser {
 				lineNum++;
 				String trimmed = line.trim();
 
-				// Пропуск пустых строк и комментариев
-				if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+				if (trimmed.isEmpty()) {
+					if (mode == MODE_CONTEXT || mode == MODE_VARIABLES || mode == MODE_CONTEXT_IGNORED) {
+						mode = MODE_NORMAL;
+					}
+					continue;
+				}
+				if (trimmed.startsWith("#")) {
+					continue;
+				}
+				if (docstring) {
+					if (trimmed.startsWith("\"\"\"")) {
+						docstring = false;
+						docstringPending = true;
+						attachPendingDocstring(lastStep(currentScenario));
+					} else {
+						docstringLines.add(line);
+					}
 					continue;
 				}
 
-				// Поиск тегов (@smoke, @regress, etc.)
 				if (trimmed.startsWith("@")) {
 					Matcher tagMatcher = TAG_PATTERN.matcher(trimmed);
 					while (tagMatcher.find()) {
 						currentTags.add(tagMatcher.group(1));
 					}
+					if (mode == MODE_EXAMPLES) {
+						mode = MODE_NORMAL;
+					}
 					continue;
 				}
 
-				// Поиск заголовка функционала (Feature:)
 				Matcher featureMatcher = FEATURE_PATTERN.matcher(line);
 				if (featureMatcher.find()) {
 					featureName = featureMatcher.group(1).trim();
+					mode = MODE_NORMAL;
 					continue;
 				}
 
-				// [rev2f1] Маркер секции сценария Vanessa («* Имя секции»): запоминаем
-				// для последующих шагов (конвертер опускает канало-B секции при
-				// раскрытии макросов; маркер сам шагом НЕ является).
 				if (trimmed.startsWith("*") && trimmed.length() > 1) {
 					currentSection = trimmed.substring(1).trim();
 					continue;
 				}
 
-				// Поиск начала сценария (Сценарий:)
+				Matcher contextMatcher = CONTEXT_PATTERN.matcher(line);
+				if (contextMatcher.find()) {
+					if (currentScenario != null) {
+						currentScenario.addContextAfterScenario();
+						mode = MODE_CONTEXT_IGNORED;
+					} else if (contextSeen) {
+						fileSecondContext++;
+						mode = MODE_CONTEXT_IGNORED;
+					} else {
+						contextSeen = true;
+						mode = MODE_CONTEXT;
+					}
+					continue;
+				}
+
+				Matcher variablesMatcher = VARIABLES_PATTERN.matcher(line);
+				if (variablesMatcher.find()) {
+					mode = MODE_VARIABLES;
+					continue;
+				}
+
+				Matcher examplesMatcher = EXAMPLES_PATTERN.matcher(line);
+				if (examplesMatcher.find()) {
+					if (currentScenario != null) {
+						currentScenario.addOutlineBlock();
+					} else {
+						fileOutlineBlocks++;
+					}
+					mode = MODE_EXAMPLES;
+					continue;
+				}
+
 				Matcher scenarioMatcher = SCENARIO_PATTERN.matcher(line);
 				if (scenarioMatcher.find()) {
 					String scenarioName = scenarioMatcher.group(1).trim();
 					currentScenario = new VanessaScenario(featureName, scenarioName, file);
+					if (OUTLINE_PATTERN.matcher(line).find()) {
+						currentScenario.setOutline(true);
+					}
 					for (String tag : currentTags) {
 						currentScenario.addTag(tag);
 					}
 					currentTags.clear();
+					for (VanessaStep contextStep : contextSteps) {
+						currentScenario.addStep(contextStep);
+					}
+					for (Map.Entry<String, String> e : fileVariables.entrySet()) {
+						currentScenario.putVariable(e.getKey(), e.getValue());
+					}
 					scenarios.add(currentScenario);
+					currentSection = null;
+					mode = MODE_NORMAL;
 					continue;
 				}
 
-				// Поиск шагов (Дано, Когда, Тогда, И, Но)
+				if (mode == MODE_EXAMPLES) {
+					continue;
+				}
+
+				if (mode == MODE_VARIABLES) {
+					if (trimmed.startsWith("|")) {
+						if (currentScenario != null) {
+							currentScenario.addVariableTable();
+						} else {
+							fileVariableTables++;
+						}
+						continue;
+					}
+					Matcher variableMatcher = VARIABLE_LINE_PATTERN.matcher(line);
+					if (variableMatcher.find()) {
+						String name = variableMatcher.group(1).trim();
+						String value = stripQuotes(variableMatcher.group(2).trim());
+						if (currentScenario != null) {
+							if (currentScenario.putVariable(name, value)) {
+								currentScenario.addVariableDuplicate();
+							}
+						} else {
+							if (fileVariables.containsKey(name)) {
+								fileVariableDuplicates++;
+							}
+							fileVariables.put(name, value);
+						}
+						continue;
+					}
+					if (currentScenario != null) {
+						currentScenario.addParserDroppedLine();
+					} else {
+						droppedBeforeScenario++;
+					}
+					continue;
+				}
+
+				if (mode == MODE_CONTEXT || mode == MODE_CONTEXT_IGNORED) {
+					VanessaStep contextStep = tryParseStep(line, lineNum);
+					if (contextStep != null) {
+						if (mode == MODE_CONTEXT) {
+							contextSteps.add(contextStep);
+						} else if (currentScenario != null) {
+							currentScenario.addParserDroppedLine();
+						} else {
+							droppedBeforeScenario++;
+						}
+						continue;
+					}
+					if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+						if (mode == MODE_CONTEXT && !contextSteps.isEmpty()) {
+							contextSteps.get(contextSteps.size() - 1).addTableRow(trimmed);
+						} else if (currentScenario != null) {
+							currentScenario.addParserDroppedLine();
+						} else {
+							droppedBeforeScenario++;
+						}
+						continue;
+					}
+					VanessaStep.BlockType ignoredBlock = detectBlock(trimmed);
+					if (ignoredBlock != VanessaStep.BlockType.NONE) {
+						if (currentScenario != null) {
+							currentScenario.addParserDroppedLine();
+						} else {
+							droppedBeforeScenario++;
+						}
+					}
+					continue;
+				}
+
 				if (currentScenario != null) {
-					// Docstring-блок шага: «"""bsl … """» (тег языка после открывающих
-					// кавычек). В Gherkin docstring идёт СРАЗУ ПОСЛЕ строки шага, поэтому
-					// при закрытии код прикрепляется к ПОСЛЕДНЕМУ созданному шагу. Строки
-					// кода больше не протекают в поток шагов/таблиц/блочных маркеров —
-					// раньше «Если НЕ ЗначениеЗаполнено(Заявка) Тогда» из кода превращалась
-					// в IF-блок и валила сценарий в SKIPPED.
 					if (trimmed.startsWith("\"\"\"")) {
 						if (docstring) {
-							// Закрывающие кавычки — конец docstring: прикрепляем код
-							// к последнему шагу сценария (владельцу docstring).
 							docstring = false;
 							docstringPending = true;
 							attachPendingDocstring(lastStep(currentScenario));
 						} else {
-							// Открывающие кавычки (возможно, с тегом языка: """bsl).
 							docstring = true;
 							docstringLanguage = trimmed.substring(3).trim();
 							if (docstringLanguage.isEmpty()) {
@@ -132,41 +273,88 @@ public class VanessaFeatureParser {
 						continue;
 					}
 
-					Matcher stepMatcher = STEP_PATTERN.matcher(line);
-					if (stepMatcher.find()) {
-						String keyword = stepMatcher.group(1).toLowerCase();
-						String stepText = stepMatcher.group(2).trim();
-
-						VanessaStep.StepType type = mapStepType(keyword);
-						VanessaStep step = new VanessaStep(type, stepText, lineNum);
-						step.setIndent(indentOf(line));
-						step.setSection(currentSection);
-						extractParameters(stepText, step);
-
+					VanessaStep step = tryParseStep(line, lineNum);
+					if (step != null) {
 						currentScenario.addStep(step);
 					} else if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
-						// Табличные данные шага
 						if (!currentScenario.getSteps().isEmpty()) {
 							VanessaStep lastStep = currentScenario.getSteps().get(currentScenario.getSteps().size() - 1);
 							lastStep.addTableRow(trimmed);
 						}
 					} else {
-						// Блочные маркеры условной логики (Если/ИначеЕсли/Иначе/КонецЕсли/Пока).
-						// Сохраняем как структурную разметку, чтобы конвертер мог раскрыть
-						// макрос: разрешить условие константой по значению параметра вызова.
 						VanessaStep.BlockType block = detectBlock(trimmed);
 						if (block != VanessaStep.BlockType.NONE) {
 							VanessaStep blockStep = makeBlockStep(block, trimmed, lineNum);
 							blockStep.setIndent(indentOf(line));
 							blockStep.setSection(currentSection);
 							currentScenario.addStep(blockStep);
+						} else {
+							currentScenario.addParserDroppedLine();
 						}
 					}
+				} else {
+					droppedBeforeScenario++;
 				}
 			}
 		}
 
+		if (!scenarios.isEmpty()) {
+			VanessaScenario first = scenarios.get(0);
+			for (int i = 0; i < fileContextAfter; i++) {
+				first.addContextAfterScenario();
+			}
+			for (int i = 0; i < fileSecondContext; i++) {
+				first.addSecondContext();
+			}
+			for (int i = 0; i < fileVariableTables; i++) {
+				first.addVariableTable();
+			}
+			for (int i = 0; i < fileVariableDuplicates; i++) {
+				first.addVariableDuplicate();
+			}
+			for (int i = 0; i < fileOutlineBlocks; i++) {
+				first.addOutlineBlock();
+			}
+			for (int i = 0; i < droppedBeforeScenario; i++) {
+				first.addParserDroppedLine();
+			}
+		}
+
 		return scenarios;
+	}
+
+	private VanessaStep tryParseStep(String line, int lineNum) {
+		Matcher stepMatcher = STEP_PATTERN.matcher(line);
+		if (!stepMatcher.find()) {
+			return null;
+		}
+		String keyword = stepMatcher.group(1).toLowerCase();
+		String stepText = stepMatcher.group(2).trim();
+		VanessaStep step = new VanessaStep(mapStepType(keyword), stepText, lineNum);
+		step.setIndent(indentOf(line));
+		step.setSection(currentSection);
+		extractParameters(stepText, step);
+		if (DO_N_TIMES_PATTERN.matcher(stepText).find()) {
+			step.setBlockType(VanessaStep.BlockType.DO_N_TIMES);
+		}
+		return step;
+	}
+
+	private static String stripQuotes(String value) {
+		if (value == null) {
+			return "";
+		}
+		String t = value.trim();
+		if (t.length() >= 2 && ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'")))) {
+			return t.substring(1, t.length() - 1);
+		}
+		if (t.endsWith(";")) {
+			t = t.substring(0, t.length() - 1).trim();
+			if (t.length() >= 2 && ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'")))) {
+				return t.substring(1, t.length() - 1);
+			}
+		}
+		return t;
 	}
 
 	/**
@@ -214,13 +402,10 @@ public class VanessaFeatureParser {
 	 * КонецЕсли / Пока ... Тогда). Возвращает NONE, если строка не является структурным маркером.
 	 */
 	private VanessaStep.BlockType detectBlock(String trimmed) {
-		String t = trimmed.toLowerCase();
+		String t = trimmed.trim().toLowerCase();
 		if (t.startsWith("если ") || t.startsWith("если'") || t.startsWith("\"если")) {
 			return VanessaStep.BlockType.IF;
 		}
-		// C1: «ИначеЕсли» проверяется ДО «Иначе» («иначеесли».startsWith("иначе") = true,
-		// иначе цепочка ИначеЕсли превращалась в безусловный ELSE). Поддержаны также
-		// англ. «elseif»/«else if». Условие ветки сохраняется в тексте шага.
 		if (t.startsWith("иначеесли") || t.startsWith("иначесли") || t.startsWith("иначе если")
 				|| t.startsWith("elseif") || t.startsWith("else if")) {
 			return VanessaStep.BlockType.ELSE_IF;
@@ -228,8 +413,21 @@ public class VanessaFeatureParser {
 		if (t.startsWith("иначе")) {
 			return VanessaStep.BlockType.ELSE;
 		}
-		if (t.startsWith("конец если") || trimmed.equalsIgnoreCase("КонецЕсли")) {
+		if (t.startsWith("конецесли") || t.startsWith("конец если")) {
 			return VanessaStep.BlockType.END_IF;
+		}
+		if (t.startsWith("конецпока") || t.startsWith("конец пока")
+				|| t.startsWith("конеццикла") || t.startsWith("конец цикла")) {
+			return VanessaStep.BlockType.END_WHILE;
+		}
+		if (t.startsWith("конецпопытки") || t.startsWith("конец попытки")) {
+			return VanessaStep.BlockType.END_TRY;
+		}
+		if (t.equals("попытка") || t.startsWith("попытка;") || t.startsWith("попытка ")) {
+			return VanessaStep.BlockType.TRY;
+		}
+		if (t.equals("исключение") || t.startsWith("исключение;") || t.startsWith("исключение ")) {
+			return VanessaStep.BlockType.EXCEPT;
 		}
 		if (t.startsWith("пока ") && t.contains("тогда")) {
 			return VanessaStep.BlockType.WHILE;

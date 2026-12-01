@@ -8,18 +8,13 @@ import org.eclipse.jface.action.MenuManager;
 import org.eclipse.jface.action.Separator;
 import org.eclipse.jface.viewers.DoubleClickEvent;
 import org.eclipse.jface.viewers.IDoubleClickListener;
-import org.eclipse.jface.viewers.IColorProvider;
 import org.eclipse.jface.viewers.IStructuredSelection;
 import org.eclipse.jface.viewers.ITreeContentProvider;
-import org.eclipse.jface.viewers.LabelProvider;
 import org.eclipse.jface.viewers.TreeViewer;
 import org.eclipse.jface.viewers.Viewer;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.events.PaintEvent;
 import org.eclipse.swt.events.PaintListener;
-import org.eclipse.swt.graphics.Color;
-import org.eclipse.swt.graphics.Font;
-import org.eclipse.swt.graphics.FontData;
 import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.graphics.Rectangle;
@@ -40,6 +35,10 @@ import ru.ozon.uitp.e2e.launcher.LaunchMonitor;
 public class ExtensionTestsView extends ViewPart {
 
 	public static final String ID = "ru.ozon.uitp.e2e.views.ExtensionTestsView";
+
+	/** Локальные UI-статусы панели, вне словаря результата {@link RunStatus}. */
+	public static final String STATUS_IDLE = "idle";
+	public static final String STATUS_RUNNING = "running";
 
 	private TreeViewer viewer;
 	private Action runSelectedAction;
@@ -370,7 +369,7 @@ public class ExtensionTestsView extends ViewPart {
 		if (!(obj instanceof TestItemNode)) return;
 
 		TestItemNode test = (TestItemNode) obj;
-		test.status = "running";
+		test.status = STATUS_RUNNING;
 		viewer.refresh(test);
 
 		String runId = LaunchMonitor.newRunId();
@@ -381,11 +380,13 @@ public class ExtensionTestsView extends ViewPart {
 
 		BridgeRunner.runAsync(runId, json,
 			result -> {
-				test.status = result.status;
+				applyResultToTests(java.util.Collections.singletonList(test), test.parent.moduleName, result);
 				viewer.refresh(test);
 			},
 			err -> {
-				test.status = "failed";
+				test.status = RunStatus.FAILED;
+				test.unmatched = false;
+				test.emulation = false;
 				viewer.refresh(test);
 			}
 		);
@@ -404,7 +405,7 @@ public class ExtensionTestsView extends ViewPart {
 		if (mod == null) return;
 
 		for (TestItemNode t : mod.tests) {
-			t.status = "running";
+			t.status = STATUS_RUNNING;
 		}
 		viewer.refresh(mod);
 
@@ -421,14 +422,14 @@ public class ExtensionTestsView extends ViewPart {
 		final ModuleNode finalMod = mod;
 		BridgeRunner.runAsync(runId, json,
 			result -> {
-				for (TestItemNode t : finalMod.tests) {
-					t.status = result.status;
-				}
+				applyResultToTests(finalMod.tests, finalMod.moduleName, result);
 				viewer.refresh(finalMod);
 			},
 			err -> {
 				for (TestItemNode t : finalMod.tests) {
-					t.status = "failed";
+					t.status = RunStatus.FAILED;
+					t.unmatched = false;
+					t.emulation = false;
 				}
 				viewer.refresh(finalMod);
 			}
@@ -439,7 +440,7 @@ public class ExtensionTestsView extends ViewPart {
 	private void runAllExtensionTests() {
 		for (ModuleNode m : modules) {
 			for (TestItemNode t : m.tests) {
-				t.status = "running";
+				t.status = STATUS_RUNNING;
 			}
 		}
 		viewer.refresh();
@@ -459,16 +460,16 @@ public class ExtensionTestsView extends ViewPart {
 		BridgeRunner.runAsync(runId, json,
 			result -> {
 				for (ModuleNode m : modules) {
-					for (TestItemNode t : m.tests) {
-						t.status = result.status;
-					}
+					applyResultToTests(m.tests, m.moduleName, result);
 				}
 				viewer.refresh();
 			},
 			err -> {
 				for (ModuleNode m : modules) {
 					for (TestItemNode t : m.tests) {
-						t.status = "failed";
+						t.status = RunStatus.FAILED;
+						t.unmatched = false;
+						t.emulation = false;
 					}
 				}
 				viewer.refresh();
@@ -478,8 +479,55 @@ public class ExtensionTestsView extends ViewPart {
 
 	private void updateStatusFromResult(BridgeResult r) {
 		if (r == null) return;
-		statusMessage = "Последний прогон " + r.runId + ": " + r.status.toUpperCase()
+		statusMessage = "Последний прогон " + r.runId + ": " + RunStatus.label(r.effectiveStatus())
 				+ " (" + r.passedCount() + " ✓ / " + r.failedCount() + " ✗)";
+	}
+
+	/**
+	 * Раскладывает статусы шагов результата по тестам модуля.
+	 * Ключ сопоставления — {@code step.module + "." + step.locator}; статус шага сохраняется.
+	 * Несопоставленный тест получает run-статус и признак {@code unmatched} (маркер, не статус).
+	 * Старые файлы без locator/module — прежнее поведение: run-статус всем без маркера.
+	 */
+	static void applyResultToTests(List<TestItemNode> tests, String moduleName, BridgeResult result) {
+		if (tests == null || result == null) return;
+		String runStatus = RunStatus.normalize(result.status);
+		if (runStatus.isEmpty()) {
+			runStatus = RunStatus.UNKNOWN;
+		}
+		boolean mappingAvailable = hasLocatorMapping(result);
+		for (TestItemNode t : tests) {
+			BridgeResult.Step step = mappingAvailable ? findStep(result, moduleName, t.name) : null;
+			if (step != null) {
+				t.status = step.status.isEmpty() ? RunStatus.UNKNOWN : step.status;
+				t.unmatched = false;
+				t.emulation = step.isEmulation();
+			} else {
+				t.status = runStatus;
+				t.unmatched = mappingAvailable;
+				t.emulation = false;
+			}
+		}
+	}
+
+	private static boolean hasLocatorMapping(BridgeResult result) {
+		for (BridgeResult.Step s : result.steps) {
+			if (!s.module.isEmpty() && !s.locator.isEmpty()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static BridgeResult.Step findStep(BridgeResult result, String moduleName, String testName) {
+		String key = moduleName + "." + testName;
+		for (BridgeResult.Step s : result.steps) {
+			if (!s.module.isEmpty() && !s.locator.isEmpty()
+					&& key.equals(s.module + "." + s.locator)) {
+				return s;
+			}
+		}
+		return null;
 	}
 
 	@Override
@@ -516,7 +564,12 @@ public class ExtensionTestsView extends ViewPart {
 		public final ModuleNode parent;
 		public final String name;
 		public final String description;
-		public String status = "idle"; // idle, running, passed, failed
+		/** idle/running — локальные UI-статусы, остальные — из {@link RunStatus}. */
+		public String status = STATUS_IDLE;
+		/** Шаг не сопоставился с тестом: показан run-статус (маркер «◎ не сопоставлено»). */
+		public boolean unmatched;
+		/** Исполнение шло через серверную эмуляцию (маркер «≈ ЭМУЛЯЦИЯ»). */
+		public boolean emulation;
 		public TestItemNode(ModuleNode parent, String name, String desc) {
 			this.parent = parent;
 			this.name = name;
@@ -542,47 +595,5 @@ public class ExtensionTestsView extends ViewPart {
 			return el instanceof ModuleNode && !((ModuleNode) el).tests.isEmpty();
 		}
 		@Override public void inputChanged(Viewer v, Object o, Object n) {}
-	}
-
-	private static final class ExtensionTreeLabelProvider extends LabelProvider implements IColorProvider {
-		@Override
-		public String getText(Object element) {
-			if (element instanceof ModuleNode) {
-				ModuleNode m = (ModuleNode) element;
-				return "📦 " + m.moduleName + "  [" + m.tests.size() + " тестов] — " + m.description;
-			}
-			if (element instanceof TestItemNode) {
-				TestItemNode t = (TestItemNode) element;
-				String badge = "";
-				if ("passed".equals(t.status)) badge = " [✓ PASSED]";
-				else if ("failed".equals(t.status)) badge = " [✗ FAILED]";
-				else if ("running".equals(t.status)) badge = " [⟳ ИСПОЛНЯЕТСЯ...]";
-				return "🔬 " + t.name + badge + " — " + t.description;
-			}
-			return String.valueOf(element);
-		}
-
-		@Override
-		public Color getForeground(Object element) {
-			Display d = Display.getCurrent();
-			if (d == null) d = Display.getDefault();
-			if (d == null || d.isDisposed()) return null;
-
-			if (element instanceof ModuleNode) {
-				return d.getSystemColor(SWT.COLOR_DARK_BLUE);
-			}
-			if (element instanceof TestItemNode) {
-				TestItemNode t = (TestItemNode) element;
-				if ("passed".equals(t.status)) return d.getSystemColor(SWT.COLOR_DARK_GREEN);
-				if ("failed".equals(t.status)) return d.getSystemColor(SWT.COLOR_RED);
-				if ("running".equals(t.status)) return d.getSystemColor(SWT.COLOR_DARK_MAGENTA);
-			}
-			return null;
-		}
-
-		@Override
-		public Color getBackground(Object element) {
-			return null;
-		}
 	}
 }

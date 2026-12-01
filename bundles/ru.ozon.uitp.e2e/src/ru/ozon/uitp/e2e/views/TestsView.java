@@ -232,12 +232,18 @@ public class TestsView extends ViewPart {
 	}
 
 	/** Одна строка шага в текстовом протоколе (общая для плоского и группового рендера). */
-	private static void appendStepLine(StringBuilder sb, BridgeResult.Step s) {
-		String stepStatus = s.status != null ? s.status.toUpperCase() : "UNKNOWN";
+	private static void appendStepLine(StringBuilder sb, BridgeResult.Step s, boolean unmatched) {
+		String stepStatus = RunStatus.label(s.status);
 		// Step.id — строка (идентификатор шага из bridge-result); %-2d
 		// на строке роняет рендер панели (IllegalFormatConversionException).
 		String title = s.locator != null && !s.locator.isEmpty() ? s.locator : s.action;
 		sb.append(String.format("  %-4s  %-24s [%s]", s.id == null ? "" : s.id, title, stepStatus));
+		if (s.isEmulation()) {
+			sb.append("  [").append(RunStatus.EMULATION_MARKER).append(']');
+		}
+		if (unmatched) {
+			sb.append("  [").append(RunStatus.UNMATCHED_MARKER).append(']');
+		}
 		if (s.detail != null && !s.detail.isEmpty()) {
 			sb.append("\n       └─ ").append(s.detail);
 		}
@@ -351,7 +357,7 @@ public class TestsView extends ViewPart {
 		BridgeRunner.runAsync(runId, json,
 			r -> Display.getDefault().asyncExec(() -> {
 				currentResult = r;
-				setCustomStatus("Прогон завершён: " + r.status.toUpperCase() + ", passed=" + r.passedCount() + ", failed=" + r.failedCount());
+				setCustomStatus("Прогон завершён: " + RunStatus.label(r.effectiveStatus()) + ", passed=" + r.passedCount() + ", failed=" + r.failedCount());
 				renderResults();
 				rebuildTree();
 			}),
@@ -382,7 +388,7 @@ public class TestsView extends ViewPart {
 		BridgeRunner.runAsync(runId, json,
 			r -> Display.getDefault().asyncExec(() -> {
 				currentResult = r;
-				setCustomStatus("Набор " + moduleName + ": " + r.status.toUpperCase()
+				setCustomStatus("Набор " + moduleName + ": " + RunStatus.label(r.effectiveStatus())
 						+ ", passed=" + r.passedCount() + ", failed=" + r.failedCount());
 				renderResults();
 				rebuildTree();
@@ -461,17 +467,26 @@ public class TestsView extends ViewPart {
 			return;
 		}
 
-		boolean isPassed = !currentResult.isFailed();
-		String statusText = isPassed ? "PASSED" : "FAILED";
+		String statusText = RunStatus.label(currentResult.effectiveStatus());
 		statusLabel.setText("Прогон " + currentResult.runId + " — " + statusText);
 		metricsLabel.setText(currentResult.passedCount() + " ✓ / " + currentResult.failedCount() + " ✗  (шагов: " + currentResult.steps.size() + ")");
 
 		StringBuilder sb = new StringBuilder();
 		sb.append("=== SPECTER TEST RUNNER PROTOCOL ===\n");
 		sb.append("Run ID:   ").append(currentResult.runId).append('\n');
+		if (BridgeResultStore.get().isShowingLatestByTime()) {
+			sb.append("Примечание: запрошенный прогон не найден — показан последний по времени.\n");
+		}
 		sb.append("Статус:   ").append(statusText).append(" (пройдено: ")
 		  .append(currentResult.passedCount()).append(", провалено: ")
-		  .append(currentResult.failedCount()).append(")\n");
+		  .append(currentResult.failedCount());
+		if (currentResult.skippedCount() > 0) {
+			sb.append(", пропущено: ").append(currentResult.skippedCount());
+		}
+		if (currentResult.abortedCount() > 0) {
+			sb.append(", прервано: ").append(currentResult.abortedCount());
+		}
+		sb.append(")\n");
 
 		if (currentResult.source != null) {
 			sb.append("Файл:     ").append(currentResult.source.getAbsolutePath()).append('\n');
@@ -484,15 +499,15 @@ public class TestsView extends ViewPart {
 		RootResultNode grouped = new RootResultNode(currentResult);
 		if (!grouped.features.isEmpty()) {
 			for (FeatureNode f : grouped.features) {
-				String fs = f.isFailed() ? "FAILED" : (f.isSkipped() ? "SKIPPED" : "PASSED");
+				String fs = RunStatus.label(f.effectiveStatus());
 				sb.append("  Фича: ").append(f.moduleName).append("  [").append(fs).append("]\n");
 				for (StepNode sn : f.steps) {
-					appendStepLine(sb, sn.step);
+					appendStepLine(sb, sn.step, sn.unmatched);
 				}
 			}
 		} else {
-			for (BridgeResult.Step s : currentResult.steps) {
-				appendStepLine(sb, s);
+			for (StepNode sn : grouped.steps) {
+				appendStepLine(sb, sn.step, sn.unmatched);
 			}
 		}
 		sb.append("------------------------------------------------------------\n");
@@ -500,30 +515,33 @@ public class TestsView extends ViewPart {
 		String fullText = sb.toString();
 		resultsText.setText(fullText);
 
-		// Подсветка статусов PASSED (зеленый) и FAILED (красный)
+		// Подсветка статусов из словаря RunStatus (aborted/unknown — не зелёные)
 		Color green = resultsText.getDisplay().getSystemColor(SWT.COLOR_DARK_GREEN);
 		Color red = resultsText.getDisplay().getSystemColor(SWT.COLOR_RED);
+		Color orange = resultsText.getDisplay().getSystemColor(SWT.COLOR_DARK_YELLOW);
+		Color gray = resultsText.getDisplay().getSystemColor(SWT.COLOR_DARK_GRAY);
+
+		String[] labels = {
+				RunStatus.label(RunStatus.ABORTED),
+				RunStatus.label(RunStatus.FAILED),
+				RunStatus.label(RunStatus.PASSED),
+				RunStatus.label(RunStatus.SKIPPED),
+				RunStatus.label(RunStatus.UNKNOWN)
+		};
+		Color[] colors = { orange, red, green, gray, gray };
 
 		List<StyleRange> ranges = new ArrayList<>();
-		int idx = 0;
-		while ((idx = fullText.indexOf("PASSED", idx)) != -1) {
-			StyleRange sr = new StyleRange();
-			sr.start = idx;
-			sr.length = 6;
-			sr.foreground = green;
-			sr.fontStyle = SWT.BOLD;
-			ranges.add(sr);
-			idx += 6;
-		}
-		idx = 0;
-		while ((idx = fullText.indexOf("FAILED", idx)) != -1) {
-			StyleRange sr = new StyleRange();
-			sr.start = idx;
-			sr.length = 6;
-			sr.foreground = red;
-			sr.fontStyle = SWT.BOLD;
-			ranges.add(sr);
-			idx += 6;
+		for (int i = 0; i < labels.length; i++) {
+			int idx = 0;
+			while ((idx = fullText.indexOf(labels[i], idx)) != -1) {
+				StyleRange sr = new StyleRange();
+				sr.start = idx;
+				sr.length = labels[i].length();
+				sr.foreground = colors[i];
+				sr.fontStyle = SWT.BOLD;
+				ranges.add(sr);
+				idx += labels[i].length();
+			}
 		}
 		resultsText.setStyleRanges(ranges.toArray(new StyleRange[0]));
 	}
@@ -609,12 +627,17 @@ public class TestsView extends ViewPart {
 				}
 				boolean allMatched = true;
 				for (StepNode sn : steps) {
-					String method = sn.step.locator == null ? "" : sn.step.locator;
-					String module = method.isEmpty() ? null : methodToModule.get(method);
-					FeatureNode fn = module == null ? null : byModule.get(module);
+					// приоритет — явный module шага (расширение контракта), иначе locator→модуль цели
+					String module = sn.step.module == null ? "" : sn.step.module;
+					if (module.isEmpty()) {
+						String method = sn.step.locator == null ? "" : sn.step.locator;
+						module = method.isEmpty() ? "" : methodToModule.get(method);
+					}
+					FeatureNode fn = module == null || module.isEmpty() ? null : byModule.get(module);
 					if (fn == null) {
+						sn.unmatched = true;
 						allMatched = false;
-						break;
+						continue;
 					}
 					fn.steps.add(sn);
 				}
@@ -641,10 +664,30 @@ public class TestsView extends ViewPart {
 			for (StepNode s : steps) if (s.step.isSkipped()) return true;
 			return false;
 		}
+		public boolean isAborted() {
+			for (StepNode s : steps) if (s.step.isAborted()) return true;
+			return false;
+		}
+		/** Статус фичи: failed &gt; aborted &gt; skipped &gt; passed &gt; unknown (PASSED — только все шаги passed). */
+		public String effectiveStatus() {
+			if (isFailed()) return RunStatus.FAILED;
+			if (isAborted()) return RunStatus.ABORTED;
+			if (isSkipped()) return RunStatus.SKIPPED;
+			boolean allPassed = !steps.isEmpty();
+			for (StepNode s : steps) {
+				if (!s.step.isPassed()) {
+					allPassed = false;
+					break;
+				}
+			}
+			return allPassed ? RunStatus.PASSED : RunStatus.UNKNOWN;
+		}
 	}
 
 	public static final class StepNode {
 		public final BridgeResult.Step step;
+		/** Шаг не сопоставился с целью командного файла (маркер «◎ не сопоставлено»). */
+		public boolean unmatched;
 		public StepNode(BridgeResult.Step step) { this.step = step; }
 	}
 
@@ -702,16 +745,21 @@ public class TestsView extends ViewPart {
 			if (element instanceof RootResultNode) {
 				RootResultNode n = (RootResultNode) element;
 				BridgeResult r = n.result;
-				boolean failed = r.isFailed();
-				boolean skipped = r.skippedCount() > 0 && !failed;
-				String status = failed ? "FAILED" : (skipped ? "SKIPPED" : "PASSED");
+				String status = RunStatus.label(r.effectiveStatus());
 				return "📊 Прогон " + r.runId + " [" + status + "] (" + r.passedCount() + " ✓ / " + r.failedCount() + " ✗" + (r.skippedCount() > 0 ? " / " + r.skippedCount() + " ⏸" : "") + ")";
+			}
+			if (element instanceof FeatureNode) {
+				FeatureNode n = (FeatureNode) element;
+				return "📁 " + n.moduleName + " [" + RunStatus.label(n.effectiveStatus()) + "] (" + n.steps.size() + " сцен.)";
 			}
 			if (element instanceof StepNode) {
 				StepNode n = (StepNode) element;
 				BridgeResult.Step s = n.step;
-				String stat = s.isFailed() ? "FAILED" : (s.isSkipped() ? "SKIPPED" : "PASSED");
-				return "#" + s.id + " " + s.action + " — " + stat;
+				StringBuilder line = new StringBuilder("#").append(s.id).append(' ').append(s.action)
+						.append(" — ").append(RunStatus.label(s.status));
+				if (s.isEmulation()) line.append(" [").append(RunStatus.EMULATION_MARKER).append(']');
+				if (n.unmatched) line.append(" [").append(RunStatus.UNMATCHED_MARKER).append(']');
+				return line.toString();
 			}
 			return String.valueOf(element);
 		}
@@ -730,17 +778,25 @@ public class TestsView extends ViewPart {
 			}
 			if (element instanceof RootResultNode) {
 				RootResultNode n = (RootResultNode) element;
-				if (n.result.isFailed()) return d.getSystemColor(SWT.COLOR_RED);
-				if (n.result.skippedCount() > 0) return d.getSystemColor(SWT.COLOR_DARK_GRAY);
-				return d.getSystemColor(SWT.COLOR_DARK_GREEN);
+				return statusColor(d, n.result.effectiveStatus());
+			}
+			if (element instanceof FeatureNode) {
+				return statusColor(d, ((FeatureNode) element).effectiveStatus());
 			}
 			if (element instanceof StepNode) {
 				StepNode n = (StepNode) element;
-				if (n.step.isFailed()) return d.getSystemColor(SWT.COLOR_RED);
-				if (n.step.isSkipped()) return d.getSystemColor(SWT.COLOR_DARK_GRAY);
-				return d.getSystemColor(SWT.COLOR_DARK_GREEN);
+				return statusColor(d, n.step.status);
 			}
 			return null;
+		}
+
+		/** Цвет статуса: PASSED — зелёный только при реальном passed; aborted/unknown — не зелёные. */
+		private static Color statusColor(Display d, String status) {
+			if (RunStatus.isFailed(status)) return d.getSystemColor(SWT.COLOR_RED);
+			if (RunStatus.isAborted(status)) return d.getSystemColor(SWT.COLOR_DARK_YELLOW);
+			if (RunStatus.isSkipped(status)) return d.getSystemColor(SWT.COLOR_DARK_GRAY);
+			if (RunStatus.isPassed(status)) return d.getSystemColor(SWT.COLOR_DARK_GREEN);
+			return d.getSystemColor(SWT.COLOR_DARK_GRAY);
 		}
 
 		@Override

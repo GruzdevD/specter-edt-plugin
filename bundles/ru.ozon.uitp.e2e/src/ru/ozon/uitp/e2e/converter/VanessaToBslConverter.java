@@ -103,6 +103,24 @@ public class VanessaToBslConverter {
 	 */
 	private boolean channelB = false;
 
+	private boolean strict = false;
+
+	private VanessaConversionReport report = new VanessaConversionReport();
+
+	private VanessaConversionReport lastReport = new VanessaConversionReport();
+
+	private VanessaConversionReport.Outcome lastOutcome = VanessaConversionReport.Outcome.TRANSLATED;
+
+	private String lastStubSource;
+
+	public void setStrict(boolean strict) {
+		this.strict = strict;
+	}
+
+	public VanessaConversionReport getLastReport() {
+		return lastReport;
+	}
+
 	/**
 	 * Генерирует BSL-код модуля (Module.bsl) на базе сценария Vanessa,
 	 * строго реализующий контракт клиентского тестового набора СП_Тестирование.
@@ -112,13 +130,16 @@ public class VanessaToBslConverter {
 		String scenarioName = scenario.getScenarioName();
 		String testMethodName = generateTestMethodName(scenarioName);
 
+		report = new VanessaConversionReport();
+		report.addScenarioDiagnostics(scenario);
 		StringBuilder sb = new StringBuilder();
-		sb.append(generateModuleHeader(moduleName, scenario.getFeatureName(), scenarioName,
-				scenario.getSourceFile() == null ? null : scenario.getSourceFile().getName(), scenario.getTags()));
 		sb.append("#Область ПрограммныйИнтерфейс\n\n");
 		sb.append(renderScenarioMethod(scenario, testMethodName));
 		sb.append("#КонецОбласти\n");
-		return sb.toString();
+		String header = generateModuleHeader(moduleName, scenario.getFeatureName(), scenarioName,
+				scenario.getSourceFile() == null ? null : scenario.getSourceFile().getName(), scenario.getTags());
+		lastReport = report;
+		return header + sb;
 	}
 
 	/**
@@ -132,12 +153,14 @@ public class VanessaToBslConverter {
 	 * @param scenarios         сценарии ОДНОЙ фичи (в порядке следования в файле)
 	 */
 	public String generateBslFeatureModuleCode(String featureModuleName, List<VanessaScenario> scenarios) {
+		report = new VanessaConversionReport();
+		for (VanessaScenario scenario : scenarios) {
+			report.addScenarioDiagnostics(scenario);
+		}
 		StringBuilder sb = new StringBuilder();
 		String featureName = scenarios.isEmpty() ? "" : scenarios.get(0).getFeatureName();
 		File sourceFile = scenarios.isEmpty() ? null : scenarios.get(0).getSourceFile();
 		List<String> tags = scenarios.isEmpty() ? new ArrayList<>() : scenarios.get(0).getTags();
-		sb.append(generateModuleHeader(featureModuleName, featureName, null,
-				sourceFile == null ? null : sourceFile.getName(), tags));
 		sb.append("#Область ПрограммныйИнтерфейс\n\n");
 
 		Set<String> usedMethodNames = new HashSet<>();
@@ -159,7 +182,10 @@ public class VanessaToBslConverter {
 			sb.append(renderScenarioMethod(scenario, unique));
 		}
 		sb.append("#КонецОбласти\n");
-		return sb.toString();
+		String header = generateModuleHeader(featureModuleName, featureName, null,
+				sourceFile == null ? null : sourceFile.getName(), tags);
+		lastReport = report;
+		return header + sb;
 	}
 
 	/** Имя модуля фичи: СП_Тест_&lt;ИмяФичи&gt;_Клиент (валидный идентификатор BSL,
@@ -199,6 +225,9 @@ public class VanessaToBslConverter {
 		}
 		sb.append("//  Контур исполнения: клиентский (реальный UI 1C), раннер СП_ТестированиеКлиент\n");
 		sb.append("//  Движок: Specter / СП_Тестирование (1C:EDT E2E Engine)\n");
+		for (String line : report.headerLines()) {
+			sb.append(line).append("\n");
+		}
 		sb.append("//©///////////////////////////////////////////////////////////////////////////©//\n\n");
 		return sb.toString();
 	}
@@ -262,6 +291,15 @@ public class VanessaToBslConverter {
 		}
 		sb.append("// @test\n");
 		sb.append("Процедура ").append(testMethodName).append("() Экспорт\n");
+
+		if (!scenario.getVariables().isEmpty()) {
+			sb.append("\t// Переменные сценария (секция «Переменные:»)\n");
+			for (Map.Entry<String, String> e : scenario.getVariables().entrySet()) {
+				sb.append("\t//@skip-check bsl-legacy-check-string-literal\n");
+				sb.append("\tСП_ТестированиеКлиент.СохранитьВПамять(\"").append(escapeBslString(e.getKey()))
+				   .append("\", \"").append(escapeBslString(e.getValue())).append("\");\n");
+			}
+		}
 
 		// Трансляция каждого шага сценария. Тело собираем отдельно, чтобы решить,
 		// нужна ли переменная Форма: автогенерация пустой «Форма = Неопределено;» в сценариях,
@@ -581,9 +619,9 @@ public class VanessaToBslConverter {
 			String opWord = params.size() > 1 ? params.get(1) : "";
 			String expected = extractExpectedTableCount(raw);
 			if (expected == null) {
-				// Количество не распознано — честный TODO вместо битого вызова.
-				return "// TODO (табличный контекст): " + escapeBslString(raw) + "\n"
-					 + "// Не удалось распознать ожидаемое количество строк таблицы.";
+				return stubFragment("TODO (табличный контекст): количество строк не распознано",
+						"// TODO (табличный контекст): " + escapeBslString(raw) + "\n"
+						+ "// Не удалось распознать ожидаемое количество строк таблицы.");
 			}
 			String bslOp = mapComparisonToBsl(opWord);
 			b.append("\t//@skip-check bsl-legacy-check-string-literal\n");
@@ -742,15 +780,36 @@ public class VanessaToBslConverter {
 			VanessaStep s = steps.get(i);
 			VanessaStep.BlockType bt = s.getBlockType();
 
+			if (bt == VanessaStep.BlockType.END_IF || bt == VanessaStep.BlockType.END_WHILE
+					|| bt == VanessaStep.BlockType.END_TRY) {
+				i++;
+				continue;
+			}
+
+			if (bt == VanessaStep.BlockType.ELSE || bt == VanessaStep.BlockType.ELSE_IF) {
+				report.addOrphanElse();
+				if (topLevel) {
+					out.append("\t// ОШИБКА: сиротский «Иначе»: ").append(s.getNormalizedText()).append("\n");
+					i++;
+					continue;
+				}
+				return null;
+			}
+
 			if (bt == VanessaStep.BlockType.IF) {
 				IfBlock blk = collectIfBlock(steps, i);
 				String ifText = s.getNormalizedText();
-				// Рантайм-паттерны (открытие окна / строка таблицы / количество строк /
-				// элемент формы / поле) — РАНЬШЕ статического разрешения: resolveCondition
-				// по одинарным кавычкам неверно берет первые два токена («поле», «Статус»)
-				// и возвращает ложную константу. Рантайм-условия рендерятся честным
-				// оператором Если через renderDynamicIfChain (C1: вместе с цепочкой
-				// ИначеЕсли и ветвью Иначе).
+				if (blk.unbound) {
+					if (topLevel) {
+						out.append("\t// Пропущено: блок «Если» без КонецЕсли на отступе 0: ")
+						   .append(ifText == null ? "" : ifText).append("\n");
+						out.append(skippedExceptionLine2("блок «Если» без КонецЕсли (indent 0)"));
+						report.recordSkipped("блок «Если» без КонецЕсли (indent 0)");
+						i = blk.afterEnd;
+						continue;
+					}
+					return null;
+				}
 				if (ifText != null && isRuntimeCondition(ifText)) {
 					String dyn = renderDynamicIfChain(ifText, s.getTableRows(), blk, args, depth, topLevel, counter);
 					if (dyn != null) {
@@ -759,10 +818,6 @@ public class VanessaToBslConverter {
 						continue;
 					}
 				}
-				// C1: статическая цепочка Если/ИначеЕсли/Иначе. Резолвимая-истина ветка
-				// исполняется, ложь — пропуск, неразрешимое ИначеЕсли — честный
-				// «// НЕ РАЗОБРАНО» без исполнения ветви; если все ветви ложны или
-				// неразрешимы — исполняется Иначе.
 				Boolean cond = resolveCondition(ifText, args);
 				if (cond != null) {
 					String nested = renderNestedIfChain(blk, cond, args, depth, topLevel, counter);
@@ -773,20 +828,16 @@ public class VanessaToBslConverter {
 					}
 				}
 				if (cond == null) {
-					// Условие не распознано ни одним паттерном: НЕ оставляем пустой
-					// комментарий-тест (лжепередача), а честно пропускаем тест —
-					// раннер (СП_ТестированиеКлиент.СтатусПоИсключению) классифицирует
-					// его как skipped по префиксу "SKIPPED:".
 					if (topLevel) {
 						out.append("\t// Условие не распознано конвертером: ").append(ifText == null ? "" : ifText).append("\n");
 						out.append(skippedExceptionLine(ifText));
+						report.recordSkipped("условие не распознано");
 						i = blk.afterEnd;
 					} else {
 						return null;
 					}
 					continue;
 				}
-				// Статическое условие без цепочки (ветви пустые/нерендерибельные) — прежнее поведение.
 				List<VanessaStep> branch = cond ? blk.ifBody : blk.elseBody;
 				String rb = renderSteps(branch, args, depth + 1, topLevel, counter);
 				if (rb == null) {
@@ -798,11 +849,6 @@ public class VanessaToBslConverter {
 			}
 
 			if (bt == VanessaStep.BlockType.WHILE) {
-				// [rev2f1] Рантайм-цикл «пока … Тогда» с телом по отступам (Vanessa-семантика):
-				// ограниченный счётчиком цикл ожидания/повтора, тело — последующие шаги
-				// с отступом глубже «пока» (до dedent). Это семантика эталонных модулей
-				// воркспейса (батч «010_ОчисткаТестовыхДанных»: шаги повторяются, пока
-				// в списке есть строки).
 				WhileBlock loop = renderRuntimeWhileLoop(steps, i, args, depth, topLevel, counter, s.getNormalizedText());
 				if (loop != null) {
 					out.append(loop.fragment);
@@ -811,16 +857,51 @@ public class VanessaToBslConverter {
 				}
 				if (topLevel) {
 					out.append("\t// (цикл не раскрыт): ").append(s.getNormalizedText()).append("\n");
+					out.append(skippedExceptionLine2("цикл не раскрыт: " + s.getNormalizedText()));
+					report.recordSkipped("цикл не раскрыт");
 					i++;
 					continue;
 				}
 				return null;
 			}
 
-			// [rev2f1] Табличный цикл «И пока в таблице "X" количество строк <op> N Тогда»:
-			// парсер видит его как ОБЫЧНЫЙ шаг (начинается с «И»), поэтому рантайм-цикл
-			// с телом по отступам строится здесь, ДО перевода примитивом (примитив даёт
-			// лишь пассивное ожидание — теряется ретрай-семантика тела цикла эталона).
+			if (bt == VanessaStep.BlockType.TRY) {
+				TryBlock tb = collectTryBlock(steps, i);
+				String tbBsl = renderTryBlock(tb, args, depth, topLevel, counter);
+				if (tbBsl == null) {
+					return null;
+				}
+				out.append(tbBsl);
+				i = tb.afterEnd;
+				continue;
+			}
+
+			if (bt == VanessaStep.BlockType.DO_N_TIMES) {
+				LoopBody lb = collectLoopBody(steps, i);
+				String repeatCount = extractRepeatCount(s.getNormalizedText());
+				if (repeatCount == null || lb == null) {
+					if (!topLevel) {
+						return null;
+					}
+					out.append("\t// Пропущено: цикл «делаю N раз» — N не число: ")
+					   .append(s.getNormalizedText()).append("\n");
+					out.append(skippedExceptionLine2("цикл «делаю N раз»: N не число"));
+					report.recordSkipped("цикл «делаю N раз»: N не число");
+					i = lb == null ? i + 1 : lb.afterEnd;
+					continue;
+				}
+				String loopBody = renderSteps(lb.body, args, depth + 1, topLevel, counter);
+				if (loopBody == null) {
+					return null;
+				}
+				report.addLoop();
+				out.append("\tДля Сч = 1 По ").append(repeatCount).append(" Цикл\n");
+				out.append(indentLines(loopBody, "\t"));
+				out.append("\tКонецЦикла;\n");
+				i = lb.afterEnd;
+				continue;
+			}
+
 			if (bt == VanessaStep.BlockType.NONE && isTableWhileStep(s.getNormalizedText())) {
 				WhileBlock loop = renderRuntimeWhileLoop(steps, i, args, depth, topLevel, counter, s.getNormalizedText());
 				if (loop != null) {
@@ -828,28 +909,15 @@ public class VanessaToBslConverter {
 					i = loop.afterEnd;
 					continue;
 				}
-				// Тело по отступам не собралось (отступы недостоверны) — шаг пойдёт
-				// примитивом: пассивное ожидание без ретрая тела (прежнее поведение).
 			}
 
-			if (bt == VanessaStep.BlockType.ELSE || bt == VanessaStep.BlockType.ELSE_IF
-					|| bt == VanessaStep.BlockType.END_IF) {
-				// Сиротские маркеры (несбалансированная разметка): пропускаем,
-				// чтобы не уронить рендер списка боковых шагов.
-				i++;
-				continue;
-			}
-
-			// Обычный шаг: сначала пробуем раскрыть как макрос, иначе переводим примитивом.
 			String expanded = expandMacroStep(s, args, depth);
 			if (expanded != null) {
 				out.append(expanded);
 			} else if (isDebtorCellSelectStep(s)) {
-				// [rev2f1] Дописка эталона rev2batch12/16: выбор дебитора в ТЧ Дебиторы
-				// — программно по коду из памяти (с фолбэками), т.к. диалог поиска
-				// платформы в движке недоступен (см. renderDebtorCellSelect).
 				int[] after = new int[]{i + 1};
 				out.append(renderDebtorCellSelect(steps, i, after, args, depth, topLevel, counter));
+				report.recordStep(VanessaConversionReport.Outcome.TRANSLATED, null);
 				i = after[0];
 				continue;
 			} else {
@@ -857,11 +925,10 @@ public class VanessaToBslConverter {
 				counter[0]++;
 				out.append("\t// Шаг ").append(counter[0]).append(" (").append(bound.getType().getKeyword()).append("): ")
 				   .append(bound.getNormalizedText()).append("\n");
+				lastOutcome = VanessaConversionReport.Outcome.TRANSLATED;
+				lastStubSource = null;
 				out.append(translateStepToBsl(bound)).append("\n\n");
-				// [rev2f1] Vanessa-паттерн «Создать»: после нажатия кнопки создания
-				// (ФормаСоздать / «кнопку создать поля 'X'») активной становится форма
-				// НОВОГО объекта — обновляем Форму (эталон: rev2batch6/12 воркспейса;
-				// без паттерна поля/запись уходят в форму списка).
+				report.recordStep(lastOutcome, lastStubSource);
 				if (isCreateFormTrigger(bound)) {
 					out.append(waitForNewFormFragment(bound));
 					out.append("\n");
@@ -878,6 +945,19 @@ public class VanessaToBslConverter {
 		final List<VanessaStep> elseBody = new ArrayList<>();
 		/** Цепочка «ИначеЕсли X Тогда» (C1) в порядке следования. */
 		final List<ElseIfBranch> elseIfBranches = new ArrayList<>();
+		int afterEnd;
+		boolean unbound;
+	}
+
+	private static class TryBlock {
+		final List<VanessaStep> tryBody = new ArrayList<>();
+		final List<VanessaStep> exceptBody = new ArrayList<>();
+		boolean hasExcept;
+		int afterEnd;
+	}
+
+	private static class LoopBody {
+		final List<VanessaStep> body = new ArrayList<>();
 		int afterEnd;
 	}
 
@@ -910,24 +990,15 @@ public class VanessaToBslConverter {
 		IfBlock blk = new IfBlock();
 		List<VanessaStep> cur = blk.ifBody;
 		int ifIndent = steps.get(ifIndex).getIndent();
-		// [rev2batch13] Равенство-закрытие (шаг с отступом == отступу «Если») разрешено
-		// только «Если»-блокам, являющимся частью цепочки соседних условий (перед данным
-		// «Если» уже был маркер If/ИначеЕсли/Иначе того же отступа). Иначе обычный шаг
-		// на том же отступе мог бы закрыть ВЛОЖЕННЫЙ «Если» (напр. 007: «Если открылось
-		// окно "1С:Предприятие" Тогда … ФормаПровестиИЗакрыть» на отступе тела родителя),
-		// вытащив шаги из-под рантайм-условия (регресс эталона).
 		boolean siblingChain = hasPrecedingSiblingIf(steps, ifIndex);
 		int i = ifIndex + 1;
 		for (; i < steps.size(); i++) {
 			VanessaStep t = steps.get(i);
 			VanessaStep.BlockType bt = t.getBlockType();
-			// Шаг/маркер на отступе не глубже «Если» закрывает текущую ветвь
-			// (dedent). Вложенные (более глубокие) маркеры остаются в теле
-			// и обрабатываются рекурсивно в renderSteps.
-			boolean sameLevel = closesBranch(ifIndent, t);
-			if (bt == VanessaStep.BlockType.IF || bt == VanessaStep.BlockType.WHILE) {
+			boolean sameLevel = markerAtLevel(ifIndent, t);
+			if (bt == VanessaStep.BlockType.IF || bt == VanessaStep.BlockType.WHILE
+					|| bt == VanessaStep.BlockType.TRY || bt == VanessaStep.BlockType.DO_N_TIMES) {
 				if (sameLevel) {
-					// Соседний маркер-условие закрывает текущий блок (без КонецЕсли).
 					break;
 				}
 				cur.add(t);
@@ -935,14 +1006,9 @@ public class VanessaToBslConverter {
 			}
 			if (bt == VanessaStep.BlockType.ELSE_IF) {
 				if (!sameLevel) {
-					// Вложенная цепочка (глубже «Если») — часть тела.
 					cur.add(t);
 					continue;
 				}
-				// C1: «ИначеЕсли X Тогда» того же уровня закрывает предыдущую ветвь
-				// и открывает новую. Условие — полный текст строки маркера; табличные
-				// строки шага-условия (критерии для рантайм-проверок) сохраняются
-				// вместе с ветвью.
 				ElseIfBranch br = new ElseIfBranch(t.getNormalizedText());
 				br.tableRows.addAll(t.getTableRows());
 				blk.elseIfBranches.add(br);
@@ -965,18 +1031,143 @@ public class VanessaToBslConverter {
 				i++;
 				break;
 			}
-			// Обычный шаг: закрывает ветвь по dedent (t < ifIndent) всегда;
-			// по равенству (t == ifIndent) — только для «Если» из цепочки соседних
-			// «Если» (Vanessa-семантика «шаги после цепочки Если — вне блока»).
-			if (sameLevel && (t.getIndent() < ifIndent || siblingChain)) {
+			if (ifIndent <= 0) {
+				if (t.getIndent() <= 0 && !cur.isEmpty()) {
+					blk.unbound = true;
+					break;
+				}
+				cur.add(t);
+				continue;
+			}
+			boolean closes = closesBranch(ifIndent, t);
+			if (closes && (t.getIndent() < ifIndent || siblingChain)) {
 				break;
 			}
 			cur.add(t);
 		}
-		// При завершении по маркеру afterEnd указывает на сам маркер (его обработает
-		// внешний рендер); при «КонецЕсли» — на следующий шаг после него.
 		blk.afterEnd = i;
 		return blk;
+	}
+
+	private static boolean markerAtLevel(int blockIndent, VanessaStep t) {
+		if (blockIndent <= 0) {
+			return t.getIndent() <= 0;
+		}
+		return t.getIndent() > 0 && t.getIndent() <= blockIndent;
+	}
+
+	private TryBlock collectTryBlock(List<VanessaStep> steps, int tryIndex) {
+		TryBlock blk = new TryBlock();
+		List<VanessaStep> cur = blk.tryBody;
+		int tryIndent = steps.get(tryIndex).getIndent();
+		int i = tryIndex + 1;
+		for (; i < steps.size(); i++) {
+			VanessaStep t = steps.get(i);
+			VanessaStep.BlockType bt = t.getBlockType();
+			boolean sameLevel = markerAtLevel(tryIndent, t);
+			if (bt == VanessaStep.BlockType.EXCEPT) {
+				if (!sameLevel) {
+					cur.add(t);
+					continue;
+				}
+				blk.hasExcept = true;
+				cur = blk.exceptBody;
+				continue;
+			}
+			if (bt == VanessaStep.BlockType.END_TRY) {
+				if (!sameLevel) {
+					cur.add(t);
+					continue;
+				}
+				i++;
+				break;
+			}
+			if (bt == VanessaStep.BlockType.ELSE || bt == VanessaStep.BlockType.ELSE_IF
+					|| bt == VanessaStep.BlockType.END_IF) {
+				cur.add(t);
+				continue;
+			}
+			if (tryIndent <= 0) {
+				if (t.getIndent() <= 0 && !cur.isEmpty()) {
+					break;
+				}
+				cur.add(t);
+				continue;
+			}
+			if (t.getIndent() > 0 && t.getIndent() <= tryIndent) {
+				break;
+			}
+			cur.add(t);
+		}
+		blk.afterEnd = i;
+		return blk;
+	}
+
+	private String renderTryBlock(TryBlock blk, Map<String, String> args, int depth, boolean topLevel, int[] counter) {
+		String tryBody = renderSteps(blk.tryBody, args, depth + 1, topLevel, counter);
+		if (tryBody == null) {
+			return null;
+		}
+		String exceptBody = null;
+		if (blk.hasExcept) {
+			exceptBody = renderSteps(blk.exceptBody, args, depth + 1, topLevel, counter);
+			if (exceptBody == null) {
+				return null;
+			}
+		}
+		StringBuilder b = new StringBuilder();
+		b.append("\tПопытка\n");
+		b.append(indentLines(tryBody, "\t"));
+		if (blk.hasExcept) {
+			b.append("\tИсключение\n");
+			b.append(indentLines(exceptBody, "\t"));
+		}
+		b.append("\tКонецПопытки;\n");
+		return b.toString();
+	}
+
+	private LoopBody collectLoopBody(List<VanessaStep> steps, int loopIndex) {
+		LoopBody lb = new LoopBody();
+		int loopIndent = steps.get(loopIndex).getIndent();
+		int i = loopIndex + 1;
+		if (loopIndent <= 0) {
+			for (; i < steps.size(); i++) {
+				VanessaStep t = steps.get(i);
+				if (t.getBlockType() == VanessaStep.BlockType.END_WHILE) {
+					i++;
+					break;
+				}
+				if (t.getIndent() <= 0) {
+					break;
+				}
+				lb.body.add(t);
+			}
+		} else {
+			for (; i < steps.size(); i++) {
+				VanessaStep t = steps.get(i);
+				if (t.getBlockType() == VanessaStep.BlockType.END_WHILE) {
+					i++;
+					break;
+				}
+				if (t.getIndent() > 0 && t.getIndent() <= loopIndent) {
+					break;
+				}
+				lb.body.add(t);
+			}
+		}
+		if (lb.body.isEmpty()) {
+			return null;
+		}
+		lb.afterEnd = i;
+		return lb;
+	}
+
+	private static String extractRepeatCount(String text) {
+		if (text == null) {
+			return null;
+		}
+		Matcher m = Pattern.compile("(?ui)(?:^|\\s)(\\d+)\\s+раз(?:а)?\\b").matcher(text);
+		return m.find() ? m.group(1) : null;
 	}
 
 	/** Паттерн табличного цикла-«пока»: «пока в таблице "X" количество строк <оператор> N Тогда»
@@ -1017,24 +1208,12 @@ public class VanessaToBslConverter {
 	 */
 	private WhileBlock renderRuntimeWhileLoop(List<VanessaStep> steps, int whileIndex, Map<String, String> args,
 			int depth, boolean topLevel, int[] counter, String whileText) {
-		int whileIndent = steps.get(whileIndex).getIndent();
-		if (whileIndent <= 0) {
+		LoopBody loopBody = collectLoopBody(steps, whileIndex);
+		if (loopBody == null) {
 			return null;
 		}
-		// Тело: шаги с отступом глубже «пока», до первого dedent (<= whileIndent).
-		List<VanessaStep> body = new ArrayList<>();
-		int j = whileIndex + 1;
-		for (; j < steps.size(); j++) {
-			VanessaStep t = steps.get(j);
-			int tIndent = t.getIndent();
-			if (tIndent > 0 && tIndent <= whileIndent) {
-				break;
-			}
-			body.add(t);
-		}
-		if (body.isEmpty()) {
-			return null;
-		}
+		List<VanessaStep> body = loopBody.body;
+		int j = loopBody.afterEnd;
 		// Условие цикла: пока поддержано «количество строк таблицы <оператор> N».
 		String table = "Список";
 		List<String> quoted = extractQuoted(whileText, '"');
@@ -1070,6 +1249,7 @@ public class VanessaToBslConverter {
 		}
 		bsl.append(indentLines(bodyBsl, "\t"));
 		bsl.append("\tКонецЦикла;\n");
+		report.addLoop();
 		return new WhileBlock(bsl.toString(), j);
 	}
 
@@ -1281,6 +1461,7 @@ public class VanessaToBslConverter {
 				// Нераспознанное условие ветви: трактуем как Ложь с честным комментарием,
 				// последующие ветви цепочки остаются достижимыми (см. риски C1).
 				bsl.append("\t// НЕ РАЗОБРАНО (трактуется как Ложь): ").append(br.conditionText).append("\n");
+				report.recordSkipped("НЕ РАЗОБРАНО: ИначеЕсли");
 				continue;
 			}
 			bsl.append(pre);
@@ -1327,8 +1508,7 @@ public class VanessaToBslConverter {
 			for (ElseIfBranch br : blk.elseIfBranches) {
 				Boolean c = resolveCondition(br.conditionText, args);
 				if (c == null) {
-					// Неразрешимое ИначеЕсли: исполнение ветви невозможно — честный
-					// комментарий, хвост (включая Иначе) не исполняется.
+					report.recordSkipped("НЕ РАЗОБРАНО: ИначеЕсли");
 					return "\t// НЕ РАЗОБРАНО: ИначеЕсли (условие не раскрыто константой): "
 							+ br.conditionText + "\n";
 				}
@@ -1611,9 +1791,23 @@ public class VanessaToBslConverter {
 	 * такой тест как skipped по префиксу "SKIPPED:" с видимой причиной.
 	 */
 	private String skippedExceptionLine(String condText) {
-		String msg = "SKIPPED: условие не распознано конвертером: " + (condText == null ? "" : condText);
+		return skippedExceptionLine2("условие не распознано конвертером: " + (condText == null ? "" : condText));
+	}
+
+	private String skippedExceptionLine2(String message) {
+		String msg = "SKIPPED: " + (message == null ? "" : message);
 		return "\t//@skip-check bsl-legacy-check-string-literal\n"
 				+ "\tВызватьИсключение(\"" + escapeBslString(msg) + "\");\n";
+	}
+
+	private String stubFragment(String reason, String plainComment) {
+		lastOutcome = VanessaConversionReport.Outcome.STUB;
+		lastStubSource = reason;
+		if (strict) {
+			return "\t//@skip-check bsl-legacy-check-string-literal\n"
+					+ "\tВызватьИсключение(\"SKIPPED: STUB: " + escapeBslString(reason) + "\");";
+		}
+		return plainComment;
 	}
 
 	/**
@@ -2215,9 +2409,10 @@ public class VanessaToBslConverter {
 				bsl.append(tableCode);
 				return bsl.toString();
 			}
-			bsl.append("\t// TODO (табличный контекст): ").append(escapeBslString(raw)).append("\n");
-			bsl.append("\t// В движке есть СП_ДействияКлиент: НайтиСтроку / ДобавитьСтроку / УстановитьЗначениеЯчейки\n");
-			bsl.append("\t// СП_ДействияКлиент.НайтиСтроку(Форма, <таблица>, <отбор>); (реализовать по сценарию)");
+			bsl.append(stubFragment("TODO (табличный контекст)",
+					"\t// TODO (табличный контекст): " + escapeBslString(raw) + "\n"
+					+ "\t// В движке есть СП_ДействияКлиент: НайтиСтроку / ДобавитьСтроку / УстановитьЗначениеЯчейки\n"
+					+ "\t// СП_ДействияКлиент.НайтиСтроку(Форма, <таблица>, <отбор>); (реализовать по сценарию)"));
 			return bsl.toString();
 		}
 
@@ -2458,6 +2653,8 @@ public class VanessaToBslConverter {
 		// Честный пропуск: раннер классифицирует тест как skipped по префиксу "SKIPPED:".
 		if (text.contains("останавливаю выполнение сценария") || text.contains("остановить выполнение сценария")) {
 			String reason = !params.isEmpty() ? params.get(0) : "";
+			lastOutcome = VanessaConversionReport.Outcome.SKIPPED;
+			lastStubSource = "шаг: остановка сценария";
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
 			bsl.append("\tВызватьИсключение(\"SKIPPED: сценарий остановлен шагом, причина: ").append(escapeBslString(reason)).append("\");");
 			return bsl.toString();
@@ -2609,9 +2806,10 @@ public class VanessaToBslConverter {
 
 		// --- Табличные операции: семантика сложная, честный TODO ---
 		if (text.contains("таблиц") || text.contains("в таблице") || text.contains("строк") || text.contains("table")) {
-			bsl.append("\t// TODO (табличный контекст): ").append(escapeBslString(raw)).append("\n");
-			bsl.append("\t// В движке есть СП_ДействияКлиент: НайтиСтроку / ДобавитьСтроку / УстановитьЗначениеЯчейки\n");
-			bsl.append("\t// СП_ДействияКлиент.НайтиСтроку(Форма, <таблица>, <отбор>); (реализовать по сценарию)");
+			bsl.append(stubFragment("TODO (табличный контекст)",
+					"\t// TODO (табличный контекст): " + escapeBslString(raw) + "\n"
+					+ "\t// В движке есть СП_ДействияКлиент: НайтиСтроку / ДобавитьСтроку / УстановитьЗначениеЯчейки\n"
+					+ "\t// СП_ДействияКлиент.НайтиСтроку(Форма, <таблица>, <отбор>); (реализовать по сценарию)"));
 			return bsl.toString();
 		}
 
@@ -2709,9 +2907,10 @@ public class VanessaToBslConverter {
 			return bsl.toString();
 		}
 		if (text.contains("разворачиваю группу") || text.contains("развернуть группу")) {
-			bsl.append("\t// TODO (сворачивание/разворачивание группы): ").append(escapeBslString(raw)).append("\n");
-			bsl.append("\t// Программного разворачивания группы формы на управляемом клиенте нет; убедитесь,\n");
-			bsl.append("\t// что группа раскрыта по умолчанию, либо работайте с полями напрямую.");
+			bsl.append(stubFragment("TODO (сворачивание/разворачивание группы)",
+					"\t// TODO (сворачивание/разворачивание группы): " + escapeBslString(raw) + "\n"
+					+ "\t// Программного разворачивания группы формы на управляемом клиенте нет; убедитесь,\n"
+					+ "\t// что группа раскрыта по умолчанию, либо работайте с полями напрямую."));
 			return bsl.toString();
 		}
 
@@ -2755,6 +2954,8 @@ public class VanessaToBslConverter {
 			bsl.append("\t//@skip-check bsl-legacy-check-string-literal\n");
 			bsl.append("\tРезДействия = СП_ДействияКлиент.ВыполнитьБизнесШаг(\"").append(escapeBslString(raw)).append("\", Неопределено);\n");
 		}
+		lastOutcome = VanessaConversionReport.Outcome.FALLBACK;
+		lastStubSource = "бизнес-шаг";
 		bsl.append("\t//@skip-check bsl-legacy-check-dynamic-feature-access\n");
 		bsl.append("\tСП_УтвержденияКлиент.УтверждениеИстина(РезДействия.ok, РезДействия.message);");
 		return bsl.toString();
