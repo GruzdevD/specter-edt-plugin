@@ -98,7 +98,7 @@ run_client() {
 }
 
 latest_result() {
-  find "$EXCHANGE_DIR" -maxdepth 1 -name 'bridge-result-*.json' -print 2>/dev/null | head -n 1
+  ls -t "$EXCHANGE_DIR"/bridge-result-*.json 2>/dev/null | head -n 1
 }
 
 result_status() {
@@ -112,7 +112,7 @@ import json
 import sys
 
 try:
-    with open(sys.argv[1], encoding="utf-8") as stream:
+    with open(sys.argv[1], encoding="utf-8-sig") as stream:
         data = json.load(stream)
 except Exception:
     print("unreadable")
@@ -153,6 +153,8 @@ fi
 STATUS="$(result_status || true)"
 if [ -z "$STATUS" ]; then
   fail "нет bridge-result-*.json после битого bridge-commands.json"
+elif [ "$STATUS" = "unreadable" ]; then
+  fail "bridge-result-*.json не читается после битого bridge-commands.json"
 elif [ "$STATUS" != "aborted" ]; then
   fail "битый bridge-commands.json: status=$STATUS, ожидался aborted"
 else
@@ -185,6 +187,8 @@ fi
 STATUS="$(result_status || true)"
 if [ -z "$STATUS" ]; then
   fail "нет bridge-result-*.json после несуществующего модуля"
+elif [ "$STATUS" = "unreadable" ]; then
+  fail "bridge-result-*.json не читается после несуществующего модуля"
 elif [ "$STATUS" = "passed" ]; then
   fail "несуществующий модуль дал status=passed"
 else
