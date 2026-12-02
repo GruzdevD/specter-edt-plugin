@@ -53,6 +53,7 @@
   <commonModules>CommonModule.СП_ВызовСервера</commonModules>
   <commonModules>CommonModule.СП_ФабрикаДанных</commonModules>
   <commonModules>CommonModule.СП_КаналТестированияКлиент</commonModules>
+  <commonModules>CommonModule.СП_СпайкКаналБКлиент</commonModules>
   <commonModules>CommonModule.СП_Тест_Валидация_Обязательность_заполнения_всех_полей_Клиент</commonModules>
   <commonModules>CommonModule.СП_Тест_Валидация_данных_Внешний_ид_для_аванса_должен_быт_Клиент</commonModules>
   <commonModules>CommonModule.СП_Тест_Валидация_данных_Возможность_загрузить_файл_при_з_Клиент</commonModules>
